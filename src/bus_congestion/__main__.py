@@ -173,8 +173,15 @@ def cmd_serve(args) -> int:
     if not path.exists():
         print(f"[오류] DB가 없습니다: {path} — 먼저 `python -m bus_congestion build-db --year {args.year}`", file=sys.stderr)
         return 1
+    from bus_congestion.config import load_optional_env
+    from bus_congestion.live import TagoClient
+
+    tago_key = load_optional_env("TAGO_SERVICE_KEY", "SERVICE_KEY")
+    kakao_key = load_optional_env("KAKAO_JS_KEY")
+    live = TagoClient(tago_key, settings["live"]) if tago_key else None
+    print(f"실시간(TAGO): {'사용' if live else '키 없음 → 끔'} / 지도(카카오): {'사용' if kakao_key else '키 없음 → 끔'}")
     print(f"API 서버: http://{args.host}:{args.port}  (문서 /docs, 프로토타입 /)")
-    uvicorn.run(create_app(path), host=args.host, port=args.port)
+    uvicorn.run(create_app(path, live, kakao_key, warm=True), host=args.host, port=args.port)
     return 0
 
 

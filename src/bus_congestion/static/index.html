@@ -35,7 +35,8 @@
   .seg button.on { background: var(--accent); color: #fff; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  @media (max-width: 760px) { .row2 { grid-template-columns: 1fr; } }
+  .row2.wide-left { grid-template-columns: 2fr 1fr; }
+  @media (max-width: 760px) { .row2, .row2.wide-left { grid-template-columns: 1fr; } }
   .status { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
   .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 13px; }
   .big { font-size: 30px; font-weight: 800; }
@@ -59,6 +60,17 @@
   ul.plain { margin: 0; padding-left: 18px; line-height: 1.8; }
   .list button { display: block; width: 100%; text-align: left; margin-bottom: 6px; cursor: pointer; white-space: normal; line-height: 1.5; }
   .notice { font-size: 12px; color: var(--muted); }
+  /* 실시간 지도 */
+  #map { height: 460px; border-radius: 10px; border: 1px solid var(--line); background: #eef1f5; display: grid; place-items: center; }
+  .bus-pin { padding: 3px 8px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 12px; border: 2px solid #fff;
+             box-shadow: 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; cursor: pointer; background: #6b7280; }
+  .stop-dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); cursor: pointer; }
+  .stop-dot.campus { width: 14px; height: 14px; border-color: var(--r3); }
+  .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d64545; margin-right: 6px; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .live-list { max-height: 460px; overflow: auto; }
+  .live-list .item { border-bottom: 1px solid var(--line); padding: 8px 2px; cursor: pointer; }
+  .live-list .item:hover { background: #f3f4f6; }
 </style>
 </head>
 <body>
@@ -70,6 +82,7 @@
   <button data-tab="route" class="on">노선별 보기</button>
   <button data-tab="trip">통학 경로</button>
   <button data-tab="insight">한눈에 요약</button>
+  <button data-tab="live"><span class="live-dot"></span>실시간 지도</button>
 </nav>
 
 <main>
@@ -155,6 +168,30 @@
     <section class="card"><h2>아침(7~9시) 가장 앉아가기 좋은 시간</h2><table id="ins-morning"></table></section>
   </div>
 
+  <!-- ================= 실시간 지도 ================= -->
+  <div class="tab" id="tab-live">
+    <section class="card">
+      <div class="controls">
+        <label>노선 <select id="live-route"></select></label>
+        <button class="primary" id="live-refresh">지금 새로고침</button>
+        <span class="muted" id="live-updated">60초마다 자동 갱신</span>
+      </div>
+      <p class="muted" id="live-msg" style="margin:8px 0 0"></p>
+    </section>
+    <section class="row2 wide-left">
+      <div class="card"><div id="map">지도 불러오는 중…</div></div>
+      <div class="card">
+        <h2 id="live-list-title">운행 중인 버스</h2>
+        <div class="live-list" id="live-buses"></div>
+      </div>
+    </section>
+    <section class="card" id="arr-card" style="display:none">
+      <h2 id="arr-title">도착 예정</h2>
+      <table id="arr-table"></table>
+    </section>
+    <p class="notice" id="live-notice"></p>
+  </div>
+
   <p class="notice" id="notice"></p>
 </main>
 
@@ -207,6 +244,7 @@ async function init() {
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + b.dataset.tab));
     if (b.dataset.tab === "insight") loadInsights();
+    if (b.dataset.tab === "live") openLive().catch((e) => { $("live-msg").textContent = e.message; });
   });
   $("route").onchange = (e) => { state.route = e.target.value; refresh(); };
   $("direction").onclick = (e) => { if (e.target.dataset.v) { state.direction = e.target.dataset.v; refresh(); } };
@@ -412,6 +450,150 @@ async function loadInsights() {
   $("ins-morning").innerHTML = "<tr><th>노선</th><th>가장 좋은 시간</th><th>앉아갈 확률</th><th>등급</th></tr>" +
     ins.best_morning.map((m) => `<tr><td>${m.base_no}번 ${m.direction}</td><td>${hourLabel(m.tzon)}</td>
       <td>${pct(m.seat_prob)}</td><td>${m.grade_name}</td></tr>`).join("");
+}
+
+// ---------------- 실시간 지도 ----------------
+// 위치·도착 = TAGO 실시간 (서버가 60초 캐시) / 혼잡 = 2025 같은 조건 패턴 (예상)
+const live = { status: null, map: null, buses: [], lines: [], stops: [], timer: null, route: "", lineCache: {}, inited: false, busy: false };
+const ROUTE_COLORS = ["#1d4ed8", "#0f766e", "#b45309", "#be185d", "#4d7c0f", "#7c3aed"];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const liveOn = () => $("tab-live").classList.contains("on");
+
+function loadKakao(key) {
+  return new Promise((ok, fail) => {
+    if (window.kakao?.maps) return kakao.maps.load(ok);
+    const s = document.createElement("script");
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&autoload=false`;
+    s.onload = () => window.kakao?.maps ? kakao.maps.load(ok) : fail(new Error("카카오맵 키 또는 도메인 등록을 확인하세요."));
+    s.onerror = () => fail(new Error("카카오맵을 불러오지 못했습니다 (키·도메인 등록 확인)."));
+    document.head.appendChild(s);
+  });
+}
+
+async function openLive() {
+  if (!live.inited) {
+    live.inited = true;
+    const { routes } = await get("/api/routes");
+    $("live-route").innerHTML = `<option value="">캠퍼스 노선 전부</option>` +
+      routes.map((r) => `<option value="${r.base_no}">${r.base_no}번</option>`).join("");
+    $("live-route").onchange = async (e) => { live.route = e.target.value; await drawRoute(); await loadBuses(); };
+    $("live-refresh").onclick = loadBuses;
+    live.status = await get("/api/live/status");
+    $("live-notice").textContent = "※ " + live.status.notice;
+    if (!live.status.enabled) {
+      $("live-msg").textContent = "서버에 실시간 키가 없어 실시간 정보를 표시할 수 없습니다.";
+      $("map").textContent = "실시간 꺼짐";
+      return;
+    }
+    if (live.status.kakao_js_key) {
+      try {
+        await loadKakao(live.status.kakao_js_key);
+        $("map").textContent = ""; $("map").style.display = "block";
+        live.map = new kakao.maps.Map($("map"), { center: new kakao.maps.LatLng(37.33, 127.93), level: 8 });
+        live.map.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
+      } catch (e) { $("map").textContent = e.message; }
+    } else {
+      $("map").textContent = "지도 키(KAKAO_JS_KEY)가 없어 목록만 보여 줍니다.";
+    }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && liveOn()) loadBuses(); });
+  }
+  if (!live.status?.enabled) return;
+  if (live.map) live.map.relayout();   // 숨겨진 탭에서 만든 지도 크기 맞추기
+  await drawRoute();
+  await loadBuses();
+  clearInterval(live.timer);
+  // 보고 있을 때만 갱신 (다른 탭·창이 가려지면 호출 안 함 → 하루 호출 한도 절약)
+  live.timer = setInterval(() => { if (liveOn() && !document.hidden) loadBuses(); }, (live.status.cache_sec || 60) * 1000);
+}
+
+async function drawRoute() {
+  live.lines.forEach((l) => l.setMap(null)); live.stops.forEach((s) => s.setMap(null));
+  live.lines = []; live.stops = [];
+  if (!live.route) { $("live-msg").textContent = "노선을 고르면 노선도와 정류장이 나옵니다. 정류장을 누르면 도착 예정 버스를 보여 줍니다."; return; }
+  $("live-msg").textContent = "노선도 불러오는 중… (처음 한 번은 1분 가까이 걸릴 수 있어요)";
+  try {
+    const r = live.lineCache[live.route] ||= await get(`/api/live/routes/${encodeURIComponent(live.route)}`);
+    $("live-msg").textContent = "정류장(점)을 누르면 도착 예정 버스와 예상 혼잡을 보여 줍니다. 🎓 보라 점 = 미래캠퍼스";
+    if (!live.map) return;
+    const bounds = new kakao.maps.LatLngBounds();
+    const seen = new Set();
+    r.variants.forEach((v, i) => {
+      const path = v.nodes.filter((n) => n.lat && n.lng).map((n) => new kakao.maps.LatLng(n.lat, n.lng));
+      path.forEach((p) => bounds.extend(p));
+      const line = new kakao.maps.Polyline({ path, strokeWeight: 4, strokeColor: ROUTE_COLORS[i % ROUTE_COLORS.length], strokeOpacity: 0.6 });
+      line.setMap(live.map); live.lines.push(line);
+      for (const n of v.nodes) {
+        if (!n.lat || seen.has(n.node_id)) continue;
+        seen.add(n.node_id);
+        const el = document.createElement("div");
+        el.className = "stop-dot" + (n.is_campus ? " campus" : "");
+        el.title = n.name;
+        el.onclick = () => loadArrivals(n.node_id, n.name);
+        const o = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(n.lat, n.lng), content: el, yAnchor: 0.5, zIndex: 1 });
+        o.setMap(live.map); live.stops.push(o);
+      }
+    });
+    if (!bounds.isEmpty()) live.map.setBounds(bounds);
+  } catch (e) { $("live-msg").textContent = e.message; }
+}
+
+async function loadBuses() {
+  if (live.busy) return;
+  live.busy = true;
+  $("live-updated").textContent = "갱신 중…";
+  try {
+    const r = await get("/api/live/buses" + (live.route ? "?" + q({ base_no: live.route }) : ""));
+    live.buses.forEach((o) => o.setMap(null)); live.buses = [];
+    const at = r.fetched_at ? new Date(r.fetched_at).toLocaleTimeString("ko-KR") : "-";
+    $("live-updated").textContent = `위치 기준 ${at} · 60초마다 자동 갱신`;
+    if (r.errors.length) $("live-msg").textContent = "일부 노선을 받지 못했어요 (TAGO 서버 지연): " +
+      [...new Set(r.errors.map((e) => (e.route_no || e.base_no) + "번"))].join(", ");
+    const buses = r.buses.sort((a, b) => a.route_no.localeCompare(b.route_no, "ko", { numeric: true }));
+    $("live-list-title").textContent = `운행 중인 버스 ${buses.length}대`;
+    $("live-buses").innerHTML = buses.map((b, i) => {
+      const e = b.expected;
+      return `<div class="item" data-i="${i}"><b>${esc(b.route_no)}번</b> ${esc(b.direction ?? "")}
+        <span class="muted">${esc(b.vehicle_no)}</span>
+        <div class="muted">${esc(b.node_name)} 부근</div>
+        <div>${e ? gradeBadge(e.grade, "예상 " + e.grade_name) + ` <span class="muted">앉아갈 확률 ${pct(e.seat_prob)}</span>`
+                 : "<span class='muted'>예상 혼잡 정보 없음</span>"}</div></div>`;
+    }).join("") || "<p class='muted'>지금 운행 중인 버스가 없습니다.</p>";
+    $("live-buses").querySelectorAll(".item").forEach((el) => el.onclick = () => {
+      const b = buses[el.dataset.i];
+      if (live.map && b.lat) live.map.panTo(new kakao.maps.LatLng(b.lat, b.lng));
+    });
+    if (live.map) for (const b of buses) {
+      if (!b.lat) continue;
+      const el = document.createElement("div");
+      el.className = "bus-pin";
+      el.style.background = b.expected ? gradeColor(b.expected.grade) : "#6b7280";
+      el.textContent = "🚌 " + b.route_no;
+      el.title = `${b.route_no}번 ${b.direction ?? ""} ${b.vehicle_no} · ${b.node_name} 부근` +
+        (b.expected ? ` · 예상 ${b.expected.grade_name}, 앉아갈 확률 ${pct(b.expected.seat_prob)}` : "");
+      if (b.node_id) el.onclick = () => loadArrivals(b.node_id, b.node_name);
+      const o = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(b.lat, b.lng), content: el, yAnchor: 1.2, zIndex: 3 });
+      o.setMap(live.map); live.buses.push(o);
+    }
+  } catch (e) {
+    $("live-updated").textContent = "갱신 실패";
+    $("live-msg").textContent = e.message;
+  } finally { live.busy = false; }
+}
+
+async function loadArrivals(nodeId, name) {
+  $("arr-card").style.display = "";
+  $("arr-title").textContent = `${name} 도착 예정 (불러오는 중…)`;
+  try {
+    const r = await get(`/api/live/arrivals?${q({ node_id: nodeId })}`);
+    $("arr-title").textContent = `${r.node_name || name} 도착 예정`;
+    $("arr-table").innerHTML = "<tr><th>노선</th><th>도착</th><th>남은 정류장</th><th>차량</th><th>도착 시간대 예상 혼잡</th><th>앉아갈 확률</th></tr>" +
+      (r.arrivals.map((a) => `<tr><td><b>${esc(a.route_no)}번</b>${a.campus_route ? " 🎓" : ""}</td>
+        <td>${a.minutes <= 1 ? "곧 도착" : a.minutes + "분 후"}</td><td>${a.stops_away ?? "-"}</td><td>${esc(a.vehicle_type || "-")}</td>
+        <td>${a.expected ? gradeBadge(a.expected.grade, a.expected.grade_name) : "-"}</td>
+        <td>${a.expected ? pct(a.expected.seat_prob) : "-"}</td></tr>`).join("") ||
+       "<tr><td colspan='6'>도착 예정 버스가 없습니다.</td></tr>");
+    $("arr-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) { $("arr-title").textContent = `${name}: ${e.message}`; $("arr-table").innerHTML = ""; }
 }
 
 init().catch((e) => { $("period").textContent = "API 연결 실패: " + e.message; });

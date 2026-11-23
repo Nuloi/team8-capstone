@@ -53,6 +53,17 @@ bus_segment_quantile = 0.75
 # 추천: 붐빔(R3) 시간마다 한산(R1) 중 가장 가까운 시간 → 없으면 보통(R2) 중 가장 가까운 시간
 recommend_max_shift_hours = 3       # 최대 이동 범위(±시간). 0 = 같은 날 안에서 제한 없음
 
+[live]
+# 실시간 버스 위치·도착 — 국토교통부 TAGO (docs/api_tago.md). HTTPS만 됨 (http는 "HTTP 에러 04")
+# 키: 환경변수 TAGO_SERVICE_KEY, 없으면 SERVICE_KEY (같은 공공데이터포털 키). 지도: KAKAO_JS_KEY
+base_url = "https://apis.data.go.kr/1613000"
+city_code = "32020"         # 원주시/횡성군 (getCtyCodeList로 확인 2026-11-23)
+cache_sec = 60              # 위치·도착: 같은 요청은 이 시간 동안 다시 부르지 않음 (보는 사람이 여럿이어도 공유)
+static_cache_sec = 21600    # 노선 목록·경유 정류소(좌표): 6시간
+daily_limit = 1000          # 서비스(위치·도착·노선·정류소)별 하루 호출 상한. 개발계정 한도 — 운영계정이면 늘린다
+max_retries = 4             # TAGO 간헐 오류("HTTP 에러 04", "가용한 세션 없음 30/30") 재시도
+timeout_sec = 10
+
 [aggregate]
 # 혼잡 기준값 (cgst ≥ 값이면 혼잡) — 미정. 1년치 데이터를 본 뒤 정한다.
 # 정해지면 주석을 풀고 값을 넣는다. 비어 있으면 congested_ratio는 계산하지 않는다.

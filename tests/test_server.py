@@ -161,3 +161,67 @@ def test_insights(env):
 def test_prototype_page(env):
     r = env[2].get("/")
     assert r.status_code == 200 and "미래캠퍼스 버스 혼잡도" in r.text
+
+
+# ---- 실시간 (가짜 TAGO) ---------------------------------------------------
+def _tago_fetch(url, params, timeout):
+    import json
+    op = url.rsplit("/", 1)[1]
+    items = {
+        "getRouteNoList": [{"routeid": "WJB251000001", "routeno": 34, "startnodenm": "정류장A", "endnodenm": "정류장A"},
+                           {"routeid": "WJB251000002", "routeno": 340}],
+        "getRouteAcctoThrghSttnList": [
+            {"nodeid": "WJB251000011", "nodenm": "정류장 A", "nodeord": 1, "updowncd": 0, "gpslati": 37.3, "gpslong": 127.9},
+            {"nodeid": "WJB251000012", "nodenm": "회차점", "nodeord": 2, "updowncd": 0, "gpslati": 37.2, "gpslong": 127.9},
+            {"nodeid": "WJB251000013", "nodenm": "정류장A", "nodeord": 3, "updowncd": 1, "gpslati": 37.3, "gpslong": 127.91}],
+        "getRouteAcctoBusLcList": {"vehicleno": "강원71자1334", "nodeid": "WJB251000012", "nodeord": 2,
+                                   "gpslati": 37.21, "gpslong": 127.9},
+        "getSttnAcctoArvlPrearngeInfoList": [
+            {"routeid": "WJB251000009", "routeno": 99, "arrtime": 60, "arrprevstationcnt": 1, "nodeid": "WJB251000013", "nodenm": "정류장A"},
+            {"routeid": "WJB251000001", "routeno": 34, "arrtime": 300, "arrprevstationcnt": 3, "nodeid": "WJB251000013", "nodenm": "정류장A"}],
+    }[op]
+    return json.dumps({"response": {"header": {"resultCode": "00"}, "body": {"items": {"item": items}}}})
+
+
+@pytest.fixture(scope="module")
+def live_client(env):
+    from bus_congestion.live import TagoClient
+    live = TagoClient("KEY", load_settings()["live"], fetch=_tago_fetch)
+    return TestClient(create_app(db_path(env[0], 2025), live, "kakao-test")), live
+
+
+def test_live_disabled_without_key(env):
+    c = env[2]
+    assert c.get("/api/live/status").json()["enabled"] is False
+    assert c.get("/api/live/buses").status_code == 503
+
+
+def test_live_status(live_client):
+    s = live_client[0].get("/api/live/status").json()
+    assert s["enabled"] is True and s["kakao_js_key"] == "kakao-test" and s["cache_sec"] == 60
+    assert "KEY" not in str(s["calls_today"])
+
+
+def test_live_route_map(live_client):
+    v = live_client[0].get("/api/live/routes/34").json()["variants"]
+    assert [x["route_no"] for x in v] == ["34"]                       # 340 제외
+    assert [(n["direction"], n["sttn_label"]) for n in v[0]["nodes"]] == [
+        ("상행", "정류장A(상행)"), ("상행", "회차점(상행)"), ("하행", "정류장A(하행)")]
+
+
+def test_live_buses(live_client):
+    c, live = live_client
+    before = live.status()["calls_today"]["location"]
+    r = c.get("/api/live/buses?base_no=34").json()
+    b = r["buses"][0]
+    assert (b["vehicle_no"], b["direction"], b["sttn_label"]) == ("강원71자1334", "상행", "회차점(상행)")
+    assert "expected" in b and "실시간 측정이 아니라" in r["notice"]
+    c.get("/api/live/buses?base_no=34")                                  # 60초 안 → 캐시
+    assert live.status()["calls_today"]["location"] == before + 1
+
+
+def test_live_arrivals(live_client):
+    a = live_client[0].get("/api/live/arrivals?node_id=WJB251000013").json()["arrivals"]
+    assert [(x["route_no"], x["minutes"], x["campus_route"]) for x in a] == [("99", 1, False), ("34", 5, True)]
+    assert a[1]["direction"] == "하행" and a[1]["sttn_label"] == "정류장A(하행)"
+    assert live_client[0].get("/api/live/arrivals?node_id=bad").status_code == 422

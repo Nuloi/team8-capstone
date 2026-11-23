@@ -15,3 +15,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.10                # 로컬 개발 환경과 같은 버전
+      # 실시간 지도용 키 — 값은 git에 넣지 않고 Render 대시보드 Environment에서 직접 입력 (sync: false)
+      - key: SERVICE_KEY              # 공공데이터포털 Decoding 키 (TAGO 버스 위치·도착)
+        sync: false
+      - key: KAKAO_JS_KEY             # 카카오맵 JavaScript 키 (카카오 콘솔에 배포 주소 도메인 등록)
+        sync: false

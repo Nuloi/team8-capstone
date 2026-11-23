@@ -11,7 +11,7 @@
 | 프로토타입 | `<서버 주소>/` — 이 API로 만든 참고 화면 (디자인·흐름 참고용) |
 | 첫 요청이 느릴 때 | 배포 서버는 무료 요금제라 15분간 안 쓰면 잠듦 → 첫 요청 30초~1분. 로딩 표시를 넣고, 시연 전 한 번 접속해 깨워두기 |
 | 방식 | 모두 `GET`, 응답은 JSON. CORS 허용 → 다른 포트의 개발 서버에서 바로 `fetch` 가능 |
-| 데이터 성격 | **2025년 합성데이터 기반 패턴**. **실시간 아님** → 화면에 반드시 안내문 표시 (`/api/meta`의 `notice`) |
+| 데이터 성격 | **2025년 합성데이터 기반 패턴**. **실시간 아님** → 화면에 반드시 안내문 표시 (`/api/meta`의 `notice`). 예외: `/api/live/*`의 버스 위치·도착만 실시간 (4.13) |
 | 한글 파라미터 | `상행`, `학기` 등은 URL 인코딩 필요 → `URLSearchParams` 쓰면 자동 처리 |
 
 ```js
@@ -75,6 +75,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 | 정류장 검색 | `GET /api/stops/search?q=` |
 | 통학 경로 (정류장 → 학교) | `GET /api/trip` |
 | 요약·랭킹 | `GET /api/insights` |
+| **실시간 지도** (버스 위치·도착 + 예상 혼잡) | `GET /api/live/status`, `/api/live/routes/{no}`, `/api/live/buses`, `/api/live/arrivals` (4.13) |
 
 ## 4. 엔드포인트 상세
 아래 예시는 실제 응답에서 길이를 줄인 것입니다 (`"... 외 n개"` = 생략).
@@ -235,11 +236,67 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 ### 4.12 `GET /api/stops/{sttn_id}/hourly?base_no&period&day_type` — 정류장 시간대별
 특정 정류장의 시간대별 값 (`hours` 형식은 4.4와 같음).
 
+### 4.13 실시간 — 버스 위치·도착 (국토교통부 TAGO) + 예상 혼잡
+- **위치·도착은 실제 운행 정보**(서버가 60초 캐시), **혼잡은 실시간이 아니라 2025 같은 조건 패턴(예상)** → 화면에 "예상 혼잡"이라고 쓰고 `notice`를 표시.
+- 서버에 TAGO 키가 없으면 `/api/live/status`의 `enabled=false`, 나머지는 503.
+- 첫 조회는 TAGO가 느려 **1~2분** 걸릴 수 있음 → 로딩 표시 필수. 이후는 캐시라 바로.
+- 하루 호출 한도가 있으니 **60초보다 자주 부르지 말고**, 탭·화면이 안 보일 때는 갱신을 멈출 것 (`document.hidden`). 한도를 넘으면 429.
+- `node_id`·`route_id`는 TAGO ID(`WJB…`)로 우리 `sttn_id`와 다름. 연결된 경우 `sttn_id`/`sttn_label`을 같이 줌.
+
+| API | 용도 |
+|---|---|
+| `GET /api/live/status` | 사용 가능 여부, 카카오맵 키(`kakao_js_key`, 도메인 제한 키), 오늘 호출 수, 오늘 기간·일자유형 |
+| `GET /api/live/routes/{base_no}` | 노선도: TAGO 변형별 정류소 좌표 순서(`nodes[]`) — 지도에 선·정류장 점 |
+| `GET /api/live/buses[?base_no=34]` | 운행 중인 버스 위치 + 그 위치의 예상 혼잡 (생략하면 캠퍼스 노선 전부) |
+| `GET /api/live/arrivals?node_id=WJB251036044` | 정류소 도착 예정 + 도착 시간대의 예상 혼잡 |
+
+```jsonc
+// GET /api/live/buses?base_no=34
+{
+  "fetched_at": "2026-11-23T15:38:18+09:00",          // TAGO에서 받은 시각 (캐시면 그만큼 지난 값)
+  "now": {"date": "2026-11-23", "period": "학기", "day_type": "평일", "hour": 15, "tzon": "15"},
+  "buses": [{
+    "vehicle_no": "강원71자1334", "base_no": "34", "route_id": "WJB251000348", "route_no": "34",
+    "lat": 37.31285, "lng": 127.927998,                 // 지도 마커 위치
+    "node_id": "WJB251068593", "node_name": "은행정마을", "node_order": 77,
+    "direction": "하행", "sttn_label": null,             // 우리 정류장과 연결 못 하면 null
+    "expected": {"grade": "T2", "grade_name": "보통", "rel_grade_name": "붐빔", "busy_pax": 40, "est_pax": 30,
+                 "seat_prob": 0.24, "reliable": true,
+                 "basis": "버스", "tzon": "15"}          // basis: 정류장 단위 값 / 없으면 버스 단위 값
+  }, "... 외 3대"],
+  "errors": [],                                         // 일부 노선 실패 시 [{base_no, route_no, message}]
+  "notice": "버스 위치·도착 시간은 … 혼잡은 실시간 측정이 아니라 … 추정한 값입니다."
+}
+
+// GET /api/live/arrivals?node_id=WJB251036044  (연세대정문)
+{
+  "node_id": "WJB251036044", "node_name": "연세대정문", "fetched_at": "2026-11-23T15:38:56+09:00",
+  "arrivals": [{
+    "route_id": "WJB251000082", "route_no": "34", "base_no": "34",
+    "campus_route": true,                                // 캠퍼스 노선이 아니면 expected 없음
+    "minutes": 10, "stops_away": 12, "vehicle_type": "일반차량",
+    "direction": "상행", "sttn_label": "연세대정문(상행)",
+    "expected": {"grade": "T1", "grade_name": "여유", "seat_prob": 1, "busy_pax": 8, "basis": "정류장", "tzon": "15", "...": "..."}
+  }, "..."]
+}
+
+// GET /api/live/routes/34  → variants[] (34번은 3개)
+{"base_no": "34", "variants": [{"route_id": "WJB251000348", "route_no": "34", "start": "장양리 차고지", "end": "장양리 차고지",
+  "nodes": [{"node_id": "WJB251036041", "name": "연세대(시내방면)", "node_no": "36041", "order": 61,
+             "lat": 37.28115, "lng": 127.901946, "updown": 0, "direction": "하행",
+             "sttn_id": "4379181", "sttn_label": "연세대(시내방면)(하행)", "is_campus": true}, "... 124개"]}]}
+```
+
+**카카오맵** (프로토타입 구현 참고): `kakao_js_key`로 `https://dapi.kakao.com/v2/maps/sdk.js?appkey=…&autoload=false` 로드 → `kakao.maps.load()`.
+키는 카카오 개발자 콘솔에 등록한 웹 도메인에서만 동작한다(배포 주소·`http://localhost:8000`·`http://127.0.0.1:8000`). 프론트 개발 서버 주소(예: `http://localhost:5173`)도 등록해야 한다.
+
 ## 5. 오류
 | 상태 | 언제 | 응답 |
 |---|---|---|
 | 404 | 없는 노선·정류장, 학사일정 범위 밖 날짜, 경로 없음 | `{"detail": {"message": "한글 안내", "suggestions": [...]}}` (suggestions는 노선 검색만) |
 | 422 | 파라미터 값이 틀림 (예: `direction=위`, `tzon=9`) | `{"detail": [{"loc": ["query", "direction"], "msg": "Input should be '상행' or '하행'", ...}]}` |
+| 429 | 실시간: 오늘 TAGO 호출 한도 소진 (지난 값이 있으면 그 값을 200으로 줌) | `{"detail": {"message": "오늘 실시간 조회 한도…"}}` |
+| 503 | 실시간: 서버에 키 없음, TAGO 서버 지연(재시도 후에도 실패) | `{"detail": {"message": "…잠시 후 다시 시도해 주세요."}}` |
 
 ## 6. 화면 체크리스트
 - [ ] 안내문(`notice`) 상시 표시: **합성데이터 기반 추정, 실시간 아님**
@@ -249,6 +306,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 - [ ] 시간대는 문자열 `"09"` → 화면엔 "9시"
 - [ ] 시간 순 정렬은 `sort()` 명시 (4.6 주의)
 - [ ] 빈 데이터(`null`, 빈 배열) 처리: "운행 기록 없음"
+- [ ] 실시간: 혼잡은 "예상"으로 표기, 60초보다 자주 부르지 않기, 화면이 안 보이면 갱신 멈춤, 첫 로딩 표시
 
 ## 7. 궁금할 때
 - 모든 파라미터·응답 구조: 서버의 `/docs`

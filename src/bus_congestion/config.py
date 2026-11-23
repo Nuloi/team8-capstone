@@ -78,6 +78,16 @@ def load_academic_calendar(config_dir: Path = CONFIG_DIR) -> dict[str, str]:
     return out
 
 
+def load_optional_env(name: str, fallback: str | None = None) -> str | None:
+    """.env 또는 환경변수(Render)에서 값을 읽는다. 없으면 None. 값은 출력하지 않는다."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    for n in (name, fallback):
+        v = (os.getenv(n) or "").strip().strip('"').strip("'") if n else ""
+        if v:
+            return v
+    return None
+
+
 def load_service_key() -> str:
     """.env의 SERVICE_KEY를 읽는다. 값은 반환만 하고 출력하지 않는다."""
     load_dotenv(PROJECT_ROOT / ".env")

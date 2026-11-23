@@ -23,6 +23,7 @@
 - 노선번호↔ID 매핑용 버스노선 API: [docs/api_bus_route.md](docs/api_bus_route.md)
 - 정류장 이름↔ID 매핑용 버스정류장 API: [docs/api_bus_stop.md](docs/api_bus_stop.md)
 - 공휴일용 특일정보 API(한국천문연구원): [docs/api_holiday.md](docs/api_holiday.md) — 주소·키 이름(`ServiceKey`)·응답 형식이 1613000과 다름
+- 실시간 버스 위치·도착 TAGO API(국토교통부): [docs/api_tago.md](docs/api_tago.md) — **HTTPS만 됨**, 원주 `cityCode=32020`, 일시 오류 잦음(재시도), ID(`WJB…`)가 우리 `sttn_id`와 달라 이름+순서로 연결. 혼잡은 실시간이 아니라 2025 패턴(예상)
 - ⚠️ 세 API의 `sgg_cd` 요구사항과 지역코드(51/42)가 서로 다르다 → docs/api_bus_stop.md 3장 비교표 참고
 - 핵심만:
   - `GET https://apis.data.go.kr/1613000/RouteCongestionLevel/getRouteCongestionLevel`
@@ -43,6 +44,7 @@
 - 실행: `python -m bus_congestion <명령>` — 전체 순서: `holidays` → `reference` → `collect`(며칠) → `clean` → `aggregate` / `pattern` → `build-db` → `serve`
   - `build-db --year 2025` — 결과 CSV → `data/app_2025.sqlite` (git 제외, 결과가 바뀌면 다시 실행)
   - `serve --year 2025 [--host 0.0.0.0] [--port 8000]` — API(`/api/...`), 문서(`/docs`), 프로토타입(`/`)
+    - 실시간 지도(`/api/live/*`)는 환경변수 `SERVICE_KEY`(또는 `TAGO_SERVICE_KEY`)가 있으면 켜지고, 지도는 `KAKAO_JS_KEY`가 있어야 보인다(`.env` 또는 Render Environment)
   - `pattern --year 2025` — 혼잡 판단 알고리즘 → `data/result/51130/2025/` (웹 파트에 넘길 결과 6종: `bus_hourly`, `pattern_base`, `pattern_route`, `time_windows`, `recommendations`, `grade_thresholds` — docs/algorithm_design.md 4장)
   - `reference` 스냅샷은 수집한 기간의 매월 15일을 모두 받아야 한다 — 없으면 새 변형 노선의 `rte_no`·`base_no`가 비어 1단계 결과에서 노선이 분리된다
   - `holidays --year 2025` — 공휴일 (1회 호출)
@@ -61,6 +63,7 @@ docs/api_spec.md     노선별 혼잡도 API 명세
 docs/api_bus_route.md 버스노선 API 명세 (번호↔ID 매핑)
 docs/api_bus_stop.md 버스정류장 API 명세 (정류장명↔ID 매핑)
 docs/api_holiday.md  특일정보(공휴일) API 명세
+docs/api_tago.md     TAGO 실시간 버스 위치·도착·노선·정류소 API 명세
 docs/algorithm_design.md 혼잡 판단 알고리즘 설계
 docs/backend_design.md 백엔드 API·DB·프로토타입 설계
 docs/frontend_guide.md 프론트 팀원용 API 사용 안내 (화면별 API, 필드 뜻, 실제 응답 예, 오류) — API가 바뀌면 같이 고친다
@@ -79,7 +82,8 @@ src/bus_congestion/  패키지 (합의된 구조, 2026-10-02)
   aggregate.py         집계표 6종 (clean → agg)
   pattern.py           혼잡 판단 알고리즘: 버스·정류장 단위 등급·빈도·지속, 혼잡·여유 구간, 추천 (clean → result)
   db.py                결과 CSV → SQLite (routes, route_stops, calendar 등 계산 테이블 포함)
-  server.py            FastAPI 조회 API (GET만): 노선·정류장·추천·비교·지금(+3시간)·정류장 검색·통학 경로·인사이트
+  server.py            FastAPI 조회 API (GET만): 노선·정류장·추천·비교·지금(+3시간)·정류장 검색·통학 경로·인사이트·실시간(/api/live)
+  live.py              TAGO 실시간 위치·도착: 캐시(60초/6시간)·하루 한도·재시도, TAGO 정류소 ↔ route_stops 연결
   static/index.html    디자인 프로토타입 (Chart.js, 실제 API 호출)
 config/              설정 (팀원이 엑셀로 고칠 수 있게 목록은 CSV)
   settings.toml        지역코드·요청 간격·재시도·좌석 수(25)·인원 보정·등급 파라미터
@@ -214,5 +218,6 @@ render.yaml          Render 배포 설정 (GitHub main push → 자동 배포, d
 - 웹 팀원과 API 응답 형식 최종 합의 (현재 docs/backend_design.md가 초안)
 - 배포: Render(GitHub 연동)로 결정(2026-11-23). **main push = 자동 재배포**이므로 push 전 테스트 필수. 실제 서비스 주소 확정 후 frontend_guide.md 갱신
 - `item`이 1건일 때 리스트가 아닌 객체로 오는지 (코드는 둘 다 처리함)
+- TAGO 개발계정 실제 일일 한도 (현재 서비스별 1,000 가정 — `[live] daily_limit`). 캠퍼스 노선 전부를 60초마다 보면 1시간에 약 1,440회 → 길게 쓰려면 운영계정 신청
 - 같은 `rte_no`에 서로 다른 `rte_id`가 여럿인 경우가 있음(예: `2-1하궁` ×3). 기본번호 합산에는 문제없지만 변형별 보기에서 구분 표시 방법 필요.
 - 미래캠퍼스 정류장 목록·수동 포함 노선을 어디에 둘지(설정 파일 위치·형식)는 코드 구조를 정할 때 결정.

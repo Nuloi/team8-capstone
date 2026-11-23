@@ -12,6 +12,8 @@
 import difflib
 import re
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -22,6 +24,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
+from bus_congestion.live import LiveError, TagoClient, align_stops
 from bus_congestion.matching import base_no as to_base_no
 from bus_congestion.matching import normalize_query
 
@@ -47,6 +50,9 @@ REL_GRADES = [
 GRADE_RANK = {"T1": 1, "T2": 2, "T3": 3}
 NOTICE = ("국토교통부 노선별 혼잡도 합성데이터(2025년)로 계산한 추정 패턴입니다. 실시간 정보가 아닙니다. "
           "인원은 교통카드 합성데이터를 실제 규모로 보정한 추정치이며, 등급은 붐비는 날 기준입니다.")
+LIVE_NOTICE = ("버스 위치·도착 시간은 국토교통부 TAGO 실시간 정보(최대 1분 지연)입니다. "
+               "혼잡은 실시간 측정이 아니라 2025년 같은 조건·시간대의 패턴으로 추정한 값입니다.")
+MIN_MATCH = 0.5   # TAGO 변형을 캠퍼스 노선으로 인정할 정류장 연결 비율
 KST = ZoneInfo("Asia/Seoul")
 STATIC = Path(__file__).parent / "static"
 
@@ -66,7 +72,10 @@ def _pct(p: float | None) -> str:
     return "-" if p is None else f"{round(p * 100)}%"
 
 
-def create_app(db_file: Path) -> FastAPI:
+def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str | None = None,
+               warm: bool = False) -> FastAPI:
+    """live = TAGO 클라이언트(없으면 /api/live/* 는 503), kakao_js_key = 지도용 JavaScript 키(도메인 제한 키라 브라우저에 줘도 됨),
+    warm = 시작할 때 노선도를 미리 받기(serve 명령에서 켬)."""
     if not db_file.exists():
         raise FileNotFoundError(f"DB가 없습니다: {db_file} — 먼저 `python -m bus_congestion build-db --year 2025` 실행")
     uri = "file:" + pathname2url(str(db_file.resolve())) + "?mode=ro"
@@ -408,6 +417,192 @@ def create_app(db_file: Path) -> FastAPI:
             "basis": f"2025년 같은 조건({c['period']}·{c['day_type']}·{hour}시)의 패턴입니다. 실시간 정보가 아닙니다.",
             "message": None if cur else "이 시간대는 운행 기록이 없습니다.",
         }
+
+    # ---- 실시간 (TAGO) ------------------------------------------------------
+    line_cache: dict[str, list[dict]] = {}
+
+    def now_ctx() -> dict | None:
+        t = datetime.now(KST)
+        try:
+            c = calendar_day(t.date())
+        except HTTPException:
+            return None
+        return {"date": c["date"], "period": c["period"], "day_type": c["day_type"],
+                "hour": t.hour, "tzon": f"{t.hour:02d}"}
+
+    def need_live() -> TagoClient:
+        if live is None:
+            raise HTTPException(503, {"message": "실시간 키가 설정되지 않았습니다 (환경변수 TAGO_SERVICE_KEY 또는 SERVICE_KEY)."})
+        return live
+
+    def live_call(fn, *args):
+        try:
+            return fn(*args)
+        except LiveError as e:
+            raise HTTPException(e.status, {"message": e.message})
+
+    def campus_bases() -> list[str]:
+        return [r["base_no"] for r in query("SELECT base_no FROM routes")]
+
+    def tago_variants(base: str) -> list[dict]:
+        """TAGO 노선 중 기본번호가 같은 것 (검색은 부분 일치라 '34'에 '340'도 섞여 옴)"""
+        return [r for r in live_call(need_live().routes, base) if to_base_no(r["routeno"]) == base]
+
+    def tago_line(route_id: str, base: str) -> list[dict]:
+        """TAGO 경유 정류소 + 우리 정류장 연결 (방향·sttn_id). 정적 정보라 서버가 떠 있는 동안 보관."""
+        if route_id in line_cache:
+            return line_cache[route_id]
+        nodes = live_call(need_live().route_stops, route_id)
+        ours = {d: query("SELECT stop_order, sttn_id, sttn_nm, sttn_label, is_campus FROM route_stops "
+                         "WHERE base_no=? AND direction=? ORDER BY stop_order", (base, d)) for d in DIRECTIONS}
+        out = []
+        for n, (d, row) in zip(nodes, align_stops(nodes, ours)):
+            out.append({"node_id": n.get("nodeid"), "name": n.get("nodenm"), "node_no": str(n.get("nodeno", "")),
+                        "order": int(n.get("nodeord", 0)), "lat": n.get("gpslati"), "lng": n.get("gpslong"),
+                        "updown": n.get("updowncd"), "direction": d,
+                        "sttn_id": row["sttn_id"] if row else None,
+                        "sttn_label": row["sttn_label"] if row else None,
+                        "is_campus": bool(row and row["is_campus"])})
+        if out:
+            line_cache[route_id] = out
+        return out
+
+    def campus_variants(base: str) -> list[dict]:
+        """기본번호가 같아도 다른 노선이 섞인다(예: '30(공영)' = 원주공항 노선).
+        TAGO 정류소의 절반 이상이 우리 노선 정류장과 연결되는 변형만 쓴다."""
+        variants = tago_variants(base)
+
+        def line_or_empty(v):
+            try:
+                return tago_line(v["routeid"], base)
+            except HTTPException:
+                return []
+
+        with ThreadPoolExecutor(max_workers=4) as pool:   # 처음 한 번은 변형마다 1회 호출 → 동시에
+            lines = list(pool.map(line_or_empty, variants))
+        return [v for v, line in zip(variants, lines)
+                if line and sum(1 for n in line if n["sttn_id"]) >= MIN_MATCH * len(line)]
+
+    def expected(base: str, node: dict | None, ctx: dict | None, tzon: str | None = None) -> dict | None:
+        """그 정류장(못 찾으면 그 버스 방향)의 2025 같은 조건 패턴"""
+        if not ctx or not node or not node.get("direction"):
+            return None
+        tzon = tzon or ctx["tzon"]
+        cols = "grade, grade_name, rel_grade_name, busy_pax, est_pax, seat_prob, reliable"
+        if node.get("sttn_id"):
+            rows = query(f"SELECT {cols} FROM stop_hourly WHERE sttn_id=? AND base_no=? AND period=? AND day_type=? "
+                         "AND tzon=?", (node["sttn_id"], base, ctx["period"], ctx["day_type"], tzon))
+            if rows:
+                return {**rows[0], "basis": "정류장", "tzon": tzon}
+        rows = query(f"SELECT {cols} FROM bus_hourly WHERE base_no=? AND direction=? AND period=? AND day_type=? "
+                     "AND tzon=?", (base, node["direction"], ctx["period"], ctx["day_type"], tzon))
+        return {**rows[0], "basis": "버스", "tzon": tzon} if rows else None
+
+    def iso(epoch: float) -> str:
+        return datetime.fromtimestamp(epoch, KST).isoformat(timespec="seconds")
+
+    if live is not None and warm:
+        def warm_up():
+            """서버가 켜질 때 노선 목록·경유 정류소(정적 정보)를 미리 받아 둔다 — 첫 화면 대기 줄이기"""
+            for base in campus_bases():
+                try:
+                    campus_variants(base)
+                except HTTPException:
+                    pass
+        threading.Thread(target=warm_up, daemon=True).start()
+
+    @app.get("/api/live/status", tags=["실시간"], summary="실시간 사용 가능 여부·지도 키·오늘 호출 수")
+    def live_status():
+        return {"enabled": live is not None, "kakao_js_key": kakao_js_key, "now": now_ctx(),
+                **(live.status() if live else {}), "notice": LIVE_NOTICE}
+
+    @app.get("/api/live/routes/{base_no}", tags=["실시간"], summary="노선 지도: TAGO 변형별 정류소 좌표 + 우리 정류장 연결")
+    def live_routes(base_no: str):
+        route_or_404(base_no)
+        variants = []
+        for v in campus_variants(base_no):
+            variants.append({"route_id": v["routeid"], "route_no": v["routeno"],
+                             "start": v.get("startnodenm"), "end": v.get("endnodenm"),
+                             "nodes": tago_line(v["routeid"], base_no)})
+        if not variants:
+            raise HTTPException(404, {"message": f"TAGO에 {base_no}번 노선 정보가 없습니다."})
+        return {"base_no": base_no, "variants": variants}
+
+    @app.get("/api/live/buses", tags=["실시간"], summary="지금 운행 중인 버스 위치 + 그 위치의 예상 혼잡 (60초 캐시)")
+    def live_buses(base_no: str | None = Query(None, description="생략하면 미래캠퍼스 노선 전부")):
+        bases = [route_or_404(base_no)["base_no"]] if base_no else campus_bases()
+        ctx = now_ctx()
+        need_live()
+        buses, errors, oldest = [], [], None
+        pairs = []
+        for base in bases:
+            try:
+                pairs += [(base, v) for v in campus_variants(base)]
+            except HTTPException as e:
+                errors.append({"base_no": base, "message": e.detail["message"]})
+
+        def one(pair):
+            base, v = pair
+            try:
+                items, at = live.bus_locations(v["routeid"])
+                line = tago_line(v["routeid"], base)
+            except (LiveError, HTTPException) as e:
+                return [], {"base_no": base, "route_no": v["routeno"],
+                            "message": e.message if isinstance(e, LiveError) else e.detail["message"]}, None
+            by_id = {n["node_id"]: n for n in line}
+            by_ord = {n["order"]: n for n in line}
+            out = []
+            for b in items:
+                node = by_id.get(b.get("nodeid")) or by_ord.get(int(b.get("nodeord") or 0))
+                out.append({"vehicle_no": b.get("vehicleno"), "base_no": base, "route_id": v["routeid"],
+                            "route_no": v["routeno"], "lat": b.get("gpslati"), "lng": b.get("gpslong"),
+                            "node_id": b.get("nodeid"), "node_name": b.get("nodenm"),
+                            "node_order": b.get("nodeord"),
+                            "direction": node["direction"] if node else None,
+                            "sttn_label": node["sttn_label"] if node else None,
+                            "expected": expected(base, node, ctx)})
+            return out, None, at
+
+        # 변형(routeId)마다 1회 호출 → 몇 개씩 동시에 (TAGO 동시 세션 제한이 있어 4개로 제한)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for out, err, at in pool.map(one, pairs):
+                buses += out
+                if err:
+                    errors.append(err)
+                if at is not None:
+                    oldest = at if oldest is None else min(oldest, at)
+        if not buses and errors and oldest is None:   # 하나도 못 받음
+            raise HTTPException(503, {"message": errors[0]["message"], "errors": errors})
+        return {"fetched_at": iso(oldest) if oldest else None, "now": ctx, "buses": buses, "errors": errors,
+                "notice": LIVE_NOTICE}
+
+    @app.get("/api/live/arrivals", tags=["실시간"], summary="정류소 도착 예정 버스 + 도착 시각의 예상 혼잡 (60초 캐시)")
+    def live_arrivals(node_id: str = Query(..., pattern=r"^[A-Z]{3}\d+$",
+                                           description="TAGO 정류소 ID (/api/live/routes 의 nodes[].node_id)")):
+        items, at = live_call(need_live().arrivals, node_id)
+        ctx, campus = now_ctx(), set(campus_bases())
+        t = datetime.now(KST)
+        out = []
+        for a in sorted(items, key=lambda a: int(a.get("arrtime") or 0)):
+            route_no = str(a.get("routeno", ""))
+            base = to_base_no(route_no)
+            sec = int(a.get("arrtime") or 0)
+            item = {"route_id": a.get("routeid"), "route_no": route_no, "base_no": base,
+                    "campus_route": base in campus, "minutes": round(sec / 60), "stops_away": a.get("arrprevstationcnt"),
+                    "vehicle_type": a.get("vehicletp"), "direction": None, "expected": None}
+            if base in campus:
+                try:
+                    node = next((n for n in tago_line(a.get("routeid"), base) if n["node_id"] == node_id), None)
+                except HTTPException:
+                    node = None
+                if node:
+                    arrive_tzon = f"{datetime.fromtimestamp(t.timestamp() + sec, KST).hour:02d}"
+                    item["direction"] = node["direction"]
+                    item["sttn_label"] = node["sttn_label"]
+                    item["expected"] = expected(base, node, ctx, arrive_tzon)
+            out.append(item)
+        return {"node_id": node_id, "node_name": items[0].get("nodenm") if items else None,
+                "fetched_at": iso(at), "now": ctx, "arrivals": out, "notice": LIVE_NOTICE}
 
     # ---- 프로토타입 --------------------------------------------------------
     @app.get("/", include_in_schema=False)
