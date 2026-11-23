@@ -31,12 +31,27 @@ valid_tzon_max = 23
 pax_capacity = 45           # cgst = 45명 기준 재차율(%)로 추정 → est_pax = round(cgst × 45 / 100)
 
 [pattern]
-# 1단계 혼잡 패턴 지수 (docs/algorithm_design.md 2장)
-shrinkage_k = 5                     # 수준 L 보정 강도: 관측일이 적은 칸을 노선 평균 쪽으로 당기는 정도
-grade_method = "quantile"           # 임시 기준: 수준 L 분포의 분위수로 등급 경계 계산
-grade_quantiles = [0.3333, 0.6667]  # T1|T2 경계, T2|T3 경계 (하위·중간·상위 1/3)
-recommend_max_shift_hours = 0       # 추천 시간대를 찾는 최대 범위(±시간). 0 = 같은 날 안에서 제한 없음
-                                    # 여유(T1) 중 가장 가까운 시간 → 없으면 보통(T2) 중 가장 가까운 시간
+# 혼잡 판단 알고리즘 (docs/algorithm_design.md)
+shrinkage_k = 5                     # 수준 L 보정 강도: 관측일이 적은 칸을 그 정류장(버스) 자체 평균 쪽으로 당기는 정도
+min_days = 3                        # 신뢰 기준: 관측일이 이보다 적은 칸은 reliable=False — 경계 계산·상대 등급·구간·추천에서 제외
+# 전체 등급 "얼마나 혼잡한가" — 좌석 기준 (팀 결정 2026-11-22)
+#   T1 여유: 앉을 수 있음 (인원 < 좌석) / T2 보통: 서서 탐 (좌석 ≤ 인원 < 좌석×2)
+#   T3 혼잡: 서 있는 사람 ≥ 앉은 사람 (인원 ≥ 좌석×2)
+#   판정 값 = 붐비는 날(날별 값의 90분위) 인원. 앉아갈 확률 = 날별 인원 < 좌석인 날의 비율
+grade_method = "seat"
+seats = 25                          # 원주 시내버스 좌석 수 (대형 저상버스 23~27석의 가운데, 팀원 확인 시 교체)
+# 인원 보정: 데이터는 교통카드 합성데이터라 실제보다 인원이 적다 → 실제 인원 = cgst × 45/100 × scale
+scale_method = "auto"               # auto: 관측 인원의 calibration_quantile 분위수가 혼잡 시작(좌석×2)이 되도록 scale 계산
+calibration_quantile = 0.99         #   상위 1% 관측 = 혼잡 시작
+# scale_method = "fixed" 일 때만 사용
+scale = 2.0
+# 상대 등급 "언제 붐비고 언제 비는가" (같은 노선·방향/정류장·기간·일자유형 안에서 시간대끼리 비교)
+relative_quantiles = [0.3333, 0.6667]  # R1 한산 | R2 보통 | R3 붐빔
+relative_min_hours = 3              # 비교할 신뢰 시간대가 이보다 적으면 상대 등급을 매기지 않음
+# 버스 단위 값 = 붐비는 구간: 그 시간 정류장별 값의 이 분위수 (평균은 붐비는 구간을 묻으므로 쓰지 않음)
+bus_segment_quantile = 0.75
+# 추천: 붐빔(R3) 시간마다 한산(R1) 중 가장 가까운 시간 → 없으면 보통(R2) 중 가장 가까운 시간
+recommend_max_shift_hours = 3       # 최대 이동 범위(±시간). 0 = 같은 날 안에서 제한 없음
 
 [aggregate]
 # 혼잡 기준값 (cgst ≥ 값이면 혼잡) — 미정. 1년치 데이터를 본 뒤 정한다.

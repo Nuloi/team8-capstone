@@ -8,12 +8,13 @@ import pytest
 from bus_congestion.config import ConfigError, Settings, load_academic_calendar, load_settings
 from bus_congestion.matching import base_stop_directions, stop_directions, stop_label, stop_labels
 from bus_congestion.pattern import (
-    assign_grade,
     build_pattern,
     cell_levels,
-    compute_thresholds,
     recommendations,
+    relative_grade,
     run_lengths,
+    seat_grade,
+    seat_scale,
     time_windows,
 )
 
@@ -64,20 +65,69 @@ def test_stop_labels_disambiguate_same_direction():
 
 
 # ---- 수준·등급 -----------------------------------------------------------
-def test_cell_levels_shrinkage():
-    rows = [dict(base_no="34", sttn_id="A", period="학기", day_type="평일", tzon="08", opr_ymd=f"d{i}", x=30.0, n_obs=1)
-            for i in range(10)]
-    rows.append(dict(base_no="34", sttn_id="B", period="학기", day_type="평일", tzon="08", opr_ymd="d0", x=90.0, n_obs=1))
-    cells = cell_levels(pd.DataFrame(rows), ["base_no", "sttn_id"], ["base_no"], k=5).set_index("sttn_id")
+GROUP = ["base_no", "direction", "period", "day_type"]
+
+
+def daily_row(sttn, tzon, day, x):
+    return dict(base_no="34", sttn_id=sttn, period="학기", day_type="평일", tzon=tzon, opr_ymd=day, x=float(x), n_obs=1)
+
+
+STOP_PRIORS = [(["base_no", "sttn_id"], ["period", "day_type"]), (["base_no"], ["period", "day_type", "tzon"])]
+
+
+def test_cell_levels_single_prior():
+    rows = [daily_row("A", "08", f"d{i}", 30) for i in range(10)] + [daily_row("B", "08", "d0", 90)]
+    cells = cell_levels(pd.DataFrame(rows), ["base_no", "sttn_id"], [(["base_no"], ["period", "day_type", "tzon"])],
+                        k=5).set_index("sttn_id")
     prior = (30 * 10 + 90) / 11
     assert cells.loc["B", "level"] == pytest.approx((1 * 90 + 5 * prior) / 6)
     assert cells.loc["A", "level"] == pytest.approx((10 * 30 + 5 * prior) / 15)
 
 
-def test_thresholds_and_grades():
-    level = pd.Series(range(1, 10), dtype=float)
-    grades = assign_grade(level, compute_thresholds(level, [1 / 3, 2 / 3]))
-    assert grades.value_counts().to_dict() == {"T1": 3, "T2": 3, "T3": 3}
+def test_cell_levels_hierarchical_keeps_quiet_stop_quiet():
+    # 붐비는 정류장 A(8시 40, 10일)와 한산한 정류장 Q(다른 시간대에 늘 2, 8시는 하루만 관측 3)
+    rows = [daily_row("A", "08", f"d{i}", 40) for i in range(10)]
+    rows += [daily_row("Q", t, f"d{i}", 2) for t in ("10", "11", "12") for i in range(10)]
+    rows += [daily_row("Q", "08", "d0", 3)]
+    df = pd.DataFrame(rows)
+    hier = cell_levels(df, ["base_no", "sttn_id"], STOP_PRIORS, k=5).set_index(["sttn_id", "tzon"])
+    flat = cell_levels(df, ["base_no", "sttn_id"], STOP_PRIORS[1:], k=5).set_index(["sttn_id", "tzon"])
+    # 예전 방식(같은 시간대 전체 정류장 평균으로 보정)은 Q의 8시를 A 쪽으로 크게 끌어올린다
+    assert flat.loc[("Q", "08"), "level"] > 30
+    # 계층 보정은 Q 자신의 평소 수준(약 2) 쪽으로 당겨 한산하게 남긴다 (약 6.2 — 노선 평균이 조금 섞임)
+    assert hier.loc[("Q", "08"), "level"] < 10
+
+
+def test_seat_grade():
+    # 좌석 25석: 25명 미만 여유(앉을 수 있음) / 50명 미만 보통(서서 탐) / 50명 이상 혼잡(서 있는 사람 ≥ 앉은 사람)
+    pax = pd.Series([0, 24.9, 25, 49.9, 50, 80])
+    assert seat_grade(pax, 25).tolist() == ["T1", "T1", "T2", "T2", "T3", "T3"]
+
+
+def test_seat_scale_auto_and_fixed(settings):
+    cgst = pd.Series(range(0, 101), dtype=float)   # 인원(45명 기준) 0~45명
+    sc = seat_scale(cgst, settings)
+    raw_q = (cgst * 0.45).quantile(0.99)
+    assert sc.method == "auto" and sc.scale == pytest.approx(50 / raw_q)
+    # 상위 1% 관측이 정확히 혼잡 시작(좌석×2)이 된다
+    assert cgst.quantile(0.99) * sc.pax_per_cgst == pytest.approx(50)
+    assert sc.seat_cgst * sc.pax_per_cgst == pytest.approx(25)
+    fixed = copy.deepcopy(settings.raw)
+    fixed["pattern"].update(scale_method="fixed", scale=2.0)
+    sf = seat_scale(cgst, Settings(fixed, settings.campus_stop_ids, settings.campus_manual_route_ids,
+                                   settings.excluded_route_nos))
+    assert sf.scale == 2.0 and sf.pax_per_cgst == pytest.approx(0.9)
+
+
+def test_relative_grade_within_context():
+    # 같은 맥락(34번 상행 학기 평일) 안에서 시간대끼리 비교 — 전부 높은 값이어도 한산/붐빔이 나뉜다
+    c = pd.DataFrame({"base_no": "34", "direction": "상행", "period": "학기", "day_type": "평일",
+                      "tzon": ["07", "08", "09", "10", "11", "12"], "level": [20, 30, 40, 50, 25, 45.0],
+                      "reliable": [True] * 5 + [False]})
+    rel = relative_grade(c, GROUP, [1 / 3, 2 / 3], min_hours=3)
+    # 신뢰 칸 20·25·30·40·50 → 순위 1/5~5/5 → R1·R2·R2·R3·R3, 신뢰 안 되는 12시는 빈칸
+    assert rel.iloc[:5].tolist() == ["R1", "R2", "R3", "R3", "R2"] and pd.isna(rel.iloc[5])
+    assert relative_grade(c.head(2), GROUP, [1 / 3, 2 / 3], min_hours=3).isna().all()  # 시간대 2개뿐
 
 
 def test_run_lengths_time_and_segment():
@@ -91,43 +141,51 @@ def test_run_lengths_time_and_segment():
     assert run_lengths(f, ["g"], "t", "c", step=1).tolist()[:6] == [3] * 6
 
 
-# ---- 시간대 구간·추천 -----------------------------------------------------
-GROUP = ["base_no", "direction", "period", "day_type"]
+# ---- 시간대 구간·추천 (상대 등급 기준) -------------------------------------
+def bus_cells(levels_grades, unreliable=()):
+    return pd.DataFrame([dict(base_no="34", direction="상행", period="학기", day_type="평일", tzon=f"{t:02d}",
+                              level=float(lv), rel_grade=g, grade="T3", reliable=t not in unreliable)
+                         for t, (lv, g) in levels_grades.items()])
 
 
-def bus_cells(levels_grades):
-    return pd.DataFrame([dict(base_no="34", direction="상행", period="학기", day_type="평일",
-                              tzon=f"{t:02d}", level=float(lv), grade=g) for t, (lv, g) in levels_grades.items()])
+CELLS = {6: (3, "R1"), 7: (5, "R1"), 8: (12, "R2"), 9: (40, "R3"), 10: (50, "R3"), 11: (45, "R3"),
+         12: (11, "R2"), 13: (42, "R3"), 14: (35, "R3"), 15: (38, "R3"), 16: (37, "R3"), 20: (2, "R1"), 21: (4, "R1")}
 
 
-CELLS = {6: (3, "T1"), 7: (5, "T1"), 8: (12, "T2"), 9: (40, "T3"), 10: (50, "T3"), 11: (45, "T3"),
-         12: (11, "T2"), 13: (42, "T3"), 14: (35, "T3"), 15: (38, "T3"), 16: (37, "T3"), 20: (2, "T1"), 21: (4, "T1")}
-
-
-def test_time_windows_congested_and_quiet():
+def test_time_windows_busy_and_quiet():
     c = bus_cells(CELLS)
-    hot = time_windows(c, GROUP, "T3")
-    assert hot[["start_tzon", "end_tzon", "hours", "peak_tzon"]].values.tolist() == \
+    busy = time_windows(c, GROUP, "R3")
+    assert busy[["start_tzon", "end_tzon", "hours", "peak_tzon"]].values.tolist() == \
         [["09", "11", 3, "10"], ["13", "16", 4, "13"]]
-    quiet = time_windows(c, GROUP, "T1")
+    quiet = time_windows(c, GROUP, "R1")
     assert quiet[["start_tzon", "end_tzon", "hours", "calmest_tzon"]].values.tolist() == \
         [["06", "07", 2, "06"], ["20", "21", 2, "20"]]
     assert quiet["peak_tzon"].isna().all()
 
 
+def test_time_windows_skip_unreliable_hours():
+    busy = time_windows(bus_cells(CELLS, unreliable={10}), GROUP, "R3")
+    assert busy[["start_tzon", "end_tzon"]].values.tolist()[:2] == [["09", "09"], ["11", "11"]]
+
+
 def test_recommendations_prefer_nearest_quiet():
     rec = recommendations(bus_cells(CELLS), GROUP).set_index("from_tzon")
-    assert rec.loc["09", ["rec_tzon", "rec_grade"]].tolist() == ["07", "T1"]   # 8시(T2)보다 여유(T1) 우선
-    assert rec.loc["16", ["rec_tzon", "rec_grade"]].tolist() == ["20", "T1"]   # ±2시간 밖이어도 여유를 찾음
+    assert rec.loc["09", ["rec_tzon", "rec_rel_grade"]].tolist() == ["07", "R1"]   # 8시(보통)보다 한산 우선
+    assert rec.loc["16", ["rec_tzon", "rec_rel_grade"]].tolist() == ["20", "R1"]   # 제한 없음(0): 가장 가까운 한산
     assert rec.loc["13", "rec_tzon"] == "07"   # 7시(6시간 전)와 20시(7시간 뒤) 중 더 가까운 쪽
-    assert len(rec) == 7  # T3 칸 모두 추천을 받는다
+    assert len(rec) == 7
 
 
-def test_recommendations_fallback_to_normal_and_max_shift():
-    c = bus_cells({8: (12, "T2"), 9: (40, "T3"), 10: (50, "T3")})
-    rec = recommendations(c, GROUP).set_index("from_tzon")
-    assert rec.loc["10", ["rec_tzon", "rec_grade", "shift_hours"]].tolist() == ["08", "T2", -2]
-    assert "10" not in recommendations(c, GROUP, max_shift=1).set_index("from_tzon").index
+def test_recommendations_max_shift_and_fallback():
+    rec = recommendations(bus_cells(CELLS), GROUP, max_shift=3).set_index("from_tzon")
+    assert rec.loc["09", "rec_tzon"] == "07"                                      # 한산이 3시간 안에 있음
+    assert rec.loc["13", ["rec_tzon", "rec_rel_grade"]].tolist() == ["12", "R2"]  # 3시간 안에 한산 없음 → 보통
+    assert "16" not in rec.index   # ±3시간 안이 전부 붐빔 → 추천 없음
+
+
+def test_recommendations_ignore_unreliable_candidates():
+    rec = recommendations(bus_cells(CELLS, unreliable={7}), GROUP).set_index("from_tzon")
+    assert rec.loc["09", "rec_tzon"] == "06"
 
 
 # ---- 전체 실행 ------------------------------------------------------------
@@ -152,18 +210,29 @@ def test_build_pattern_end_to_end(settings):
     base = out["pattern_base.csv"]
     assert set(base.loc[base["sttn_nm"] == "정류장A", "sttn_label"]) == {"정류장A(상행)", "정류장A(하행)"}
 
+    assert base["reliable"].all()   # 3일 관측 = min_days
+
     bus = out["bus_hourly.csv"]
     assert set(bus["direction"]) == {"상행", "하행"}
     up8 = bus[(bus["direction"] == "상행") & (bus["tzon"] == "08")].iloc[0]
-    assert up8["grade"] == "T3" and up8["peak_sttn_label"] in {"정류장A(상행)", "회차점(상행)"}
+    # 자동 보정: 가장 붐비는 관측(8시, cgst 70)이 혼잡 시작(좌석×2 = 50명)이 된다
+    assert up8["grade"] == "T3" and up8["busy_pax"] == 50 and up8["rel_grade_name"] == "붐빔"
+    assert up8["seat_prob"] == 0   # 3일 모두 좌석 초과
+    assert up8["peak_sttn_label"] in {"정류장A(상행)", "회차점(상행)"}
+    up12 = bus[(bus["direction"] == "상행") & (bus["tzon"] == "12")].iloc[0]
+    assert up12["rel_grade_name"] == "한산" and up12["grade_name"] == "여유" and up12["seat_prob"] == 1
 
     win = out["time_windows.csv"]
-    assert set(win["scope"]) == {"버스", "정류장"} and set(win["kind"]) == {"혼잡", "여유"}
-    hot = win[(win["scope"] == "버스") & (win["kind"] == "혼잡") & (win["direction"] == "상행")]
-    assert ["08", "09"] in hot[["start_tzon", "end_tzon"]].values.tolist()  # 아침 피크 구간
+    assert set(win["scope"]) == {"버스", "정류장"} and set(win["kind"]) == {"붐빔", "한산"}
+    busy = win[(win["scope"] == "버스") & (win["kind"] == "붐빔") & (win["direction"] == "상행")]
+    assert busy[["start_tzon", "end_tzon"]].values.tolist() == [["08", "09"]]   # 아침 피크 구간
 
     rec = out["recommendations.csv"]
-    assert (rec["rec_grade"] != "T3").all() and set(rec["scope"]) <= {"버스", "정류장"}
+    assert set(rec["rec_rel_grade_name"]) <= {"한산", "보통"} and set(rec["scope"]) <= {"버스", "정류장"}
+    assert (rec["shift_hours"].abs() <= settings["pattern"]["recommend_max_shift_hours"]).all()
+
+    assert {"from_seat_prob", "rec_seat_prob"} <= set(rec.columns)
 
     th = out["grade_thresholds.csv"]
-    assert th["scope"].tolist() == ["버스", "정류장"] and th["provisional"].all()
+    assert th["scope"].tolist() == ["버스", "정류장"] and (th["method"] == "seat").all() and th["provisional"].all()
+    assert th["t_low_pax"].iloc[0] == 25 and th["t_high_pax"].iloc[0] == 50

@@ -4,20 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bus-congestion"
-version = "0.1.0"
-description = "8조 캡스톤 - 원주 미래캠퍼스 버스 혼잡도 수집·정제"
+version = "0.2.0"
+description = "8조 캡스톤 - 원주 미래캠퍼스 버스 혼잡도 수집·정제·혼잡 판단·API"
 requires-python = ">=3.12"
 dependencies = [
     "requests>=2.32",
     "python-dotenv>=1.0",
     "pandas>=2.2",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "tzdata>=2024.1",  # Windows에는 시간대 DB가 없어 Asia/Seoul 계산에 필요
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "httpx>=0.27"]  # httpx: FastAPI TestClient
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bus_congestion = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

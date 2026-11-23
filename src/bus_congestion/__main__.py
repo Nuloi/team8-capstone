@@ -6,7 +6,9 @@
     holidays   공휴일 목록              예) holidays --year 2025
     clean      행 단위 정제             예) clean --year 2025
     aggregate  집계표                   예) aggregate --year 2025
-    pattern    1단계 혼잡 패턴 지수     예) pattern --year 2025
+    pattern    혼잡 판단 알고리즘       예) pattern --year 2025
+    build-db   결과 → SQLite            예) build-db --year 2025
+    serve      API 서버 + 프로토타입    예) serve --year 2025
 """
 
 import argparse
@@ -20,6 +22,7 @@ from bus_congestion.api import ApiClient, ApiError, CallBudgetExceededError, Quo
 from bus_congestion.clean import CleanError, clean_year
 from bus_congestion.collect import collect_range, iter_dates
 from bus_congestion.config import ConfigError, load_service_key, load_settings
+from bus_congestion.db import DbBuildError, build_db, db_path
 from bus_congestion.pattern import PatternError, run_pattern
 from bus_congestion.reference import snapshot_holidays, snapshot_routes, snapshot_stops
 from bus_congestion.storage import SchemaError
@@ -144,9 +147,34 @@ def cmd_pattern(args) -> int:
     for name, n in written.items():
         print(f"  {name}: {n:,}행")
     ths = pd.read_csv(out_dir / "grade_thresholds.csv", encoding="utf-8-sig")
-    print(f"  등급 경계(임시, {ths['date_min'].iloc[0]}~{ths['date_max'].iloc[0]} {ths['n_days'].iloc[0]}일 기준):")
-    for th in ths.itertuples():
-        print(f"    {th.scope}: T1 여유 < {th.t_low} ≤ T2 보통 < {th.t_high} ≤ T3 혼잡")
+    th = ths.iloc[0]
+    print(f"  좌석 기준({th['date_min']}~{th['date_max']} {th['n_days']}일): 좌석 {th['seats']}석, "
+          f"인원 보정 ×{th['scale']} ({th['scale_method']})")
+    print(f"    T1 여유 < {th['t_low_pax']}명 ≤ T2 보통 < {th['t_high_pax']}명 ≤ T3 혼잡  (붐비는 날 기준)")
+    return 0
+
+
+def cmd_build_db(args) -> int:
+    settings = load_settings()
+    counts = build_db(settings, settings.data_dir, args.year)
+    print(f"DB 생성 → {db_path(settings.data_dir, args.year)}")
+    for name, n in counts.items():
+        print(f"  {name}: {n:,}행")
+    return 0
+
+
+def cmd_serve(args) -> int:
+    import uvicorn
+
+    from bus_congestion.server import create_app
+
+    settings = load_settings()
+    path = db_path(settings.data_dir, args.year)
+    if not path.exists():
+        print(f"[오류] DB가 없습니다: {path} — 먼저 `python -m bus_congestion build-db --year {args.year}`", file=sys.stderr)
+        return 1
+    print(f"API 서버: http://{args.host}:{args.port}  (문서 /docs, 프로토타입 /)")
+    uvicorn.run(create_app(path), host=args.host, port=args.port)
     return 0
 
 
@@ -183,13 +211,23 @@ def main(argv=None) -> int:
     p.add_argument("--year", type=int, required=True)
     p.set_defaults(func=cmd_pattern)
 
+    p = sub.add_parser("build-db", help="결과 CSV → SQLite (API 서버용)")
+    p.add_argument("--year", type=int, required=True)
+    p.set_defaults(func=cmd_build_db)
+
+    p = sub.add_parser("serve", help="혼잡도 API 서버 + 디자인 프로토타입")
+    p.add_argument("--year", type=int, required=True)
+    p.add_argument("--host", default="127.0.0.1", help="팀원이 같은 네트워크에서 접속하려면 0.0.0.0")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(func=cmd_serve)
+
     args = parser.parse_args(argv)
     try:
         return args.func(args)
     except ConfigError as e:
         print(f"[설정 오류] {e}", file=sys.stderr)
         return 1
-    except (CleanError, AggregateError, PatternError) as e:
+    except (CleanError, AggregateError, PatternError, DbBuildError) as e:
         print(f"[오류] {e}", file=sys.stderr)
         return 1
 

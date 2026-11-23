@@ -8,6 +8,9 @@
 data/raw/
 data/clean/
 data/**/*.tmp
+# API용 DB는 결과 CSV에서 build-db로 다시 만든다
+data/*.sqlite
+data/*.sqlite.tmp
 
 # Python
 .venv/

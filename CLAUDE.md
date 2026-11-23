@@ -7,12 +7,15 @@
 - 팀원: 유건형, 이다현, 지현초
 
 ## 이 저장소에서의 내 역할
-**공공데이터 API로 데이터를 수집·정제하고, 혼잡 판단 알고리즘을 구현해 결과 파일을 웹 파트에 넘기는 파트.**
+**공공데이터 API로 데이터를 수집·정제하고, 혼잡 판단 알고리즘을 구현해 백엔드 API로 제공하는 파트.**
 - 알고리즘이 답하는 것: **그 시간대 버스(노선·방향)·정류장이 얼마나 혼잡한가**, **언제 시간대가 비는가**. 재차율 예측이 목표가 아니다(팀 결정 2026-10-06).
-- **웹 화면은 구현하지 않는다**(다른 팀원 담당). 웹이 바로 쓸 수 있는 결과 파일까지가 이 저장소의 범위.
+- **백엔드(FastAPI + SQLite)와 디자인 프로토타입(HTML 1장)까지가 이 저장소의 범위**(2026-11-22 확대). 최종 웹 화면은 프론트 팀원 담당 — 프로토타입은 참고용. 설계: [docs/backend_design.md](docs/backend_design.md)
 - 결과 CSV 스키마(컬럼명·타입)는 팀원과의 계약이다. 바꿀 때는 반드시 사용자에게 먼저 확인한다.
 - 알고리즘 설계: [docs/algorithm_design.md](docs/algorithm_design.md) — 혼잡 패턴 지수 구현 완료(버스·정류장 단위 등급, 혼잡·여유 구간, 추천, 상행/하행 표시명). 재차율 예측 모델은 진행하지 않음.
-- **혼잡 등급 (임시)**: 3단계 `T1` 여유 / `T2` 보통 / `T3` 혼잡 — 수준 분포의 하위·중간·상위 1/3(버스·정류장 단위 경계 따로). 2025년 수집 완료 후 재결정 — 전체 기준이라 학기 평일은 대부분 혼잡이 되는 문제가 있어 "맥락 내 상대 등급"을 대안으로 검토 중.
+- **혼잡 등급 두 가지 (2026-11-22)**
+  - 전체 등급 "얼마나" = **좌석 기준**(25석): 붐비는 날(90분위) 인원 25명 미만 `T1` 여유(앉아감) / 50명 미만 `T2` 보통(서서 감) / 50명 이상 `T3` 혼잡(서 있는 사람 ≥ 앉은 사람). 인원 = cgst×45/100×**scale**(자동 보정 ×2.27, "상위 1% 관측 = 혼잡 시작"). **앉아갈 확률** `seat_prob` 함께 제공.
+  - 상대 등급 "언제" `R1` 한산/`R2` 보통/`R3` 붐빔 = 같은 노선·방향/정류장·기간·일자유형 안 시간대끼리 1/3씩. 시간대 구간·추천은 상대 등급 기준.
+  - 관측 3일 미만 칸은 `reliable=False`. 버스 단위 값은 붐비는 구간(정류장 값 75분위). 상세: docs/algorithm_design.md 3장.
 
 ## 사용 API
 - 한국교통안전공단 「노선별 혼잡도」(IF-APR-018), 공공데이터포털
@@ -37,7 +40,9 @@
 - Python 3.12, Windows
 - 가상환경: `.venv` (`python -m venv .venv` → `.venv\Scripts\activate` → `pip install -r requirements.txt`)
 - 의존성: `pyproject.toml` (requirements.txt는 `-e .[dev]` 설치용)
-- 실행: `python -m bus_congestion <명령>` — 전체 순서: `holidays` → `reference` → `collect`(며칠) → `clean` → `aggregate` / `pattern`
+- 실행: `python -m bus_congestion <명령>` — 전체 순서: `holidays` → `reference` → `collect`(며칠) → `clean` → `aggregate` / `pattern` → `build-db` → `serve`
+  - `build-db --year 2025` — 결과 CSV → `data/app_2025.sqlite` (git 제외, 결과가 바뀌면 다시 실행)
+  - `serve --year 2025 [--host 0.0.0.0] [--port 8000]` — API(`/api/...`), 문서(`/docs`), 프로토타입(`/`)
   - `pattern --year 2025` — 혼잡 판단 알고리즘 → `data/result/51130/2025/` (웹 파트에 넘길 결과 6종: `bus_hourly`, `pattern_base`, `pattern_route`, `time_windows`, `recommendations`, `grade_thresholds` — docs/algorithm_design.md 4장)
   - `reference` 스냅샷은 수집한 기간의 매월 15일을 모두 받아야 한다 — 없으면 새 변형 노선의 `rte_no`·`base_no`가 비어 1단계 결과에서 노선이 분리된다
   - `holidays --year 2025` — 공휴일 (1회 호출)
@@ -57,6 +62,8 @@ docs/api_bus_route.md 버스노선 API 명세 (번호↔ID 매핑)
 docs/api_bus_stop.md 버스정류장 API 명세 (정류장명↔ID 매핑)
 docs/api_holiday.md  특일정보(공휴일) API 명세
 docs/algorithm_design.md 혼잡 판단 알고리즘 설계
+docs/backend_design.md 백엔드 API·DB·프로토타입 설계
+docs/frontend_guide.md 프론트 팀원용 API 사용 안내 (화면별 API, 필드 뜻, 실제 응답 예, 오류) — API가 바뀌면 같이 고친다
 docs/architecture.md 그림으로 보는 전체 구조 (Mermaid: 파이프라인·시퀀스·UML·알고리즘·결과 파일) — 구조가 바뀌면 같이 고친다
 참고자료/             원본 가이드 PDF
 scripts/probe_api.py API 1회 점검 (표준 라이브러리만 사용, /api-probe 스킬이 실행)
@@ -71,12 +78,15 @@ src/bus_congestion/  패키지 (합의된 구조, 2026-10-02)
   clean.py             행 단위 정제 (raw → clean)
   aggregate.py         집계표 6종 (clean → agg)
   pattern.py           혼잡 판단 알고리즘: 버스·정류장 단위 등급·빈도·지속, 혼잡·여유 구간, 추천 (clean → result)
+  db.py                결과 CSV → SQLite (routes, route_stops, calendar 등 계산 테이블 포함)
+  server.py            FastAPI 조회 API (GET만): 노선·정류장·추천·비교·지금(+3시간)·정류장 검색·통학 경로·인사이트
+  static/index.html    디자인 프로토타입 (Chart.js, 실제 API 호출)
 config/              설정 (팀원이 엑셀로 고칠 수 있게 목록은 CSV)
-  settings.toml        지역코드·요청 간격·재시도·혼잡 기준값(미정)
+  settings.toml        지역코드·요청 간격·재시도·좌석 수(25)·인원 보정·등급 파라미터
   campus_stops.csv     미래캠퍼스 정류장 10개
   campus_manual_routes.csv 수동 포함 노선 (111(연세대경유))
   excluded_route_nos.csv   분석 제외 노선번호 (고장·공차·조조)
-  academic_calendar.csv    2025 학사일정 → 기간(학기·시험·방학·계절학기), 알고리즘용
+  academic_calendar.csv    2025·2026 학사일정 → 기간(학기·시험·방학·계절학기). 2025는 알고리즘, 2026은 /api/now용
 tests/               pytest
 data/                코드가 만든다. ref/ agg/ result/ 는 커밋, raw/ clean/ 은 git 제외
 .claude/             Claude Code 설정·스킬
@@ -199,8 +209,8 @@ pyproject.toml / requirements.txt
 
 ## 확인 필요 (미해결)
 - `opr_trntm`(운행회차)의 정확한 의미 — 같은 회차가 여러 시간대에 나옴 (`dow_cd`는 1=일요일로 확인됨)
-- 혼잡 기준값(`congested_ratio`의 `cgst ≥ ?`) + 알고리즘 등급 최종 기준 — 1년치 데이터를 본 뒤 함께 결정 (현재 등급은 1/3 분위수 임시 기준)
-- 웹 팀원에게 넘길 결과 파일의 형식(CSV/JSON)·컬럼 — 웹 팀원과 합의 필요
+- 원주 시내버스 실제 좌석 수 (현재 25석 가정 — 바뀌면 `seats` 수정 후 `pattern → build-db`), 집계표 `congested_ratio` 기준값
+- 웹 팀원과 API 응답 형식 최종 합의 (현재 docs/backend_design.md가 초안), 배포 방식 미정(현재 로컬)
 - `item`이 1건일 때 리스트가 아닌 객체로 오는지 (코드는 둘 다 처리함)
 - 같은 `rte_no`에 서로 다른 `rte_id`가 여럿인 경우가 있음(예: `2-1하궁` ×3). 기본번호 합산에는 문제없지만 변형별 보기에서 구분 표시 방법 필요.
 - 미래캠퍼스 정류장 목록·수동 포함 노선을 어디에 둘지(설정 파일 위치·형식)는 코드 구조를 정할 때 결정.

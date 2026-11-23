@@ -30,7 +30,7 @@ flowchart TB
     end
 
     CFG[["config/<br/>설정 · 캠퍼스 정류장 · 학사일정"]]
-    WEB(["웹 파트 (다른 팀원)"])
+    WEB(["FastAPI + SQLite → 웹 파트"])
 
     S1 --> C4
     D4 --> C5
@@ -48,6 +48,8 @@ flowchart TB
 | ④ | `clean --year 2025` | raw + ref | `clean/51130/{날짜}.csv` | 항상 전체 재생성 |
 | ⑤ | `aggregate --year 2025` | clean | `agg/51130/2025/by_*.csv` 6종 | 단순 통계 |
 | ⑥ | `pattern --year 2025` | clean + 학사일정 | `result/51130/2025/*.csv` 6종 | **웹에 넘기는 결과** |
+| ⑦ | `build-db --year 2025` | result + 학사일정·공휴일 | `data/app_2025.sqlite` | API용 DB (git 제외) |
+| ⑧ | `serve --year 2025` | SQLite | `/api/...`, `/docs`, `/` | 백엔드 API + 디자인 프로토타입 — [backend_design.md](backend_design.md) |
 
 ---
 
@@ -261,30 +263,36 @@ flowchart TB
     IN[("clean 데이터<br/>+ 학사일정")]
     S0["<b>⓪ 상행/하행 판정</b><br/>같은 이름 정류장 쌍의 중간 순서 → 회차 지점<br/>회차 전 = 상행, 후 = 하행"]
     S1["<b>① 칸 나누기</b><br/>버스: 노선 × 방향 × 기간 × 일자유형 × 시간대<br/>정류장: 노선 × 정류장 × 기간 × 일자유형 × 시간대"]
-    S2["<b>② 날별 값</b><br/>칸 안에서 날짜마다 평균 cgst 1개"]
-    S3["<b>③ 보정 수준 L</b><br/>L = (d·평균 + k·노선평균) / (d + k)<br/>d = 관측일 수, k = 5"]
-    S4["<b>④ 등급 경계</b> (임시)<br/>버스·정류장 단위 따로<br/>L 분포의 33분위 = t_low, 67분위 = t_high"]
-    S5{"<b>⑤ 등급</b><br/>L 값은?"}
-    G1["T1 여유"]
-    G2["T2 보통"]
-    G3["T3 혼잡"]
-    S6["<b>⑥ 빈도·지속</b> (기준 t_high)<br/>F = 혼잡한 날 비율<br/>Dt = 연속 혼잡 시간 · Ds = 연속 혼잡 정류장"]
+    S2["<b>② 날별 값</b><br/>칸 안에서 날짜마다 평균 cgst 1개<br/>(버스는 붐비는 구간 = 정류장 값의 75분위)"]
+    S3["<b>③ 계층 보정 수준 L</b><br/>관측 적은 칸 → 그 정류장 자신의 평소 수준 쪽으로<br/>(그것도 적으면 노선 평균 쪽으로)"]
+    S4{"<b>④ 신뢰?</b><br/>관측일 ≥ 3"}
+    X["판단 제외<br/>reliable = False<br/>(값은 참고로만 남김)"]
+    G["<b>⑤ 전체 등급 — 얼마나 (좌석 25석)</b><br/>붐비는 날 인원 × 보정 ×2.27<br/>여유 25명 미만 · 보통 50명 미만 · 혼잡 50명 이상<br/>+ 앉아갈 확률"]
+    R["<b>⑥ 상대 등급 — 언제</b><br/>같은 노선·방향·기간·일자유형 안<br/>시간대끼리 L 순위 1/3씩<br/>R1 한산 · R2 보통 · R3 붐빔"]
     O0[["얼마나 혼잡한가<br/>bus_hourly · pattern_base · pattern_route"]]
-    O1[["언제 혼잡한가<br/>T3 연속 구간 + 피크"]]
-    O2[["언제 비는가<br/>T1 연속 구간 + 가장 한산한 시간"]]
-    O3[["언제 타면 덜 붐비나<br/>가장 가까운 여유(T1), 없으면 보통(T2)"]]
-    O4[["경계값<br/>grade_thresholds"]]
+    O1[["언제 붐비나<br/>R3 연속 구간 + 피크"]]
+    O2[["언제 비나<br/>R1 연속 구간 + 가장 한산한 시간"]]
+    O3[["언제 타면 덜 붐비나<br/>±3시간 안 가장 가까운 한산, 없으면 보통"]]
 
-    IN --> S0 --> S1 --> S2 --> S3 --> S4 --> S5
-    S5 -- "L < t_low" --> G1
-    S5 -- "t_low ≤ L < t_high" --> G2
-    S5 -- "L ≥ t_high" --> G3
-    G1 & G2 & G3 --> S6 --> O0
-    G3 --> O1
-    G1 --> O2
-    G3 --> O3
-    S4 --> O4
+    IN --> S0 --> S1 --> S2 --> S3 --> S4
+    S4 -- "아니오" --> X
+    S4 -- "예" --> G
+    S4 -- "예" --> R
+    G --> O0
+    R --> O0
+    R --> O1
+    R --> O2
+    R --> O3
 ```
+
+**두 등급이 답하는 질문** (34번 상행 · 학기 · 평일 · 1~5월, 좌석 기준 도입 전 결과 — 현재 값은 `/api/routes/34/hourly`로 확인. 좌석 기준 설명: [algorithm_design.md](algorithm_design.md) 3.1)
+
+| 시간 | 06 | 07 | 08 | 09 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 전체 등급 (얼마나) | 여유 | 보통 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 혼잡 | 보통 | 보통 | 혼잡 | 여유 |
+| 상대 등급 (언제) | 한산 | 한산 | 보통 | **붐빔** | 보통 | 보통 | **붐빔** | **붐빔** | 보통 | **붐빔** | **붐빔** | **붐빔** | 보통 | 한산 | 한산 | 보통 | 한산 |
+
+전체 등급으로는 08~18시가 모두 "혼잡"이지만, 상대 등급으로 보면 그중에서도 **9시, 12~13시, 15~17시가 특히 붐비고 10~11시·14시는 덜 붐빈다.**
 
 **상행/하행 판정 예시** — 왕복 노선은 같은 이름 정류장이 갈 때·올 때 한 번씩 나온다
 
@@ -300,37 +308,39 @@ flowchart LR
 쌍(1↔5, 2↔4)의 중간 순서 = 3 → 회차 지점 3. 0~3은 **상행**(파랑), 4~6은 **하행**(빨강) → `원주의료원(상행)`, `원주의료원(하행)`.
 상행·하행으로도 이름이 겹치면 정류장 ID 뒤 4자리를 붙인다: `구억동(상행·0241)`.
 
-**보정 수준 L이 필요한 이유** — 관측일이 하루뿐인 칸은 그날 우연히 튄 값이 그대로 "혼잡"이 될 수 있다. 관측일이 적을수록 같은 노선 평균 쪽으로 당겨 안정시킨다.
+**계층 보정이 필요한 이유** — 관측일이 하루뿐인 칸은 우연히 튄 값이 그대로 등급이 된다. 예전에는 "같은 시간대 전체 정류장 평균"으로 당겨서 **한산한 정류장이 붐비는 정류장 쪽으로 부풀려졌다**. 지금은 그 정류장 자신의 평소 수준 쪽으로 당긴다.
 
-| 관측일 d | 이 칸 평균 | 노선 평균 | L (k=5) |
-|---|---|---|---|
-| 1일 | 90% | 35% | (1·90 + 5·35) / 6 ≈ **44%** |
-| 10일 | 30% | 35% | (10·30 + 5·35) / 15 ≈ **32%** |
+| 예 | 이 칸 (8시, 1일) | 그 정류장 평소 (다른 시간대) | 같은 시간대 전체 정류장 | 예전 L | 지금 L |
+|---|---|---|---|---|---|
+| 한산한 정류장 Q | 3% | 약 2% (30일) | 약 37% | 약 31% | **약 6%** |
 
-**혼잡·여유 구간과 추천 예시** — 한 버스(노선·방향)의 시간대별 등급이 아래와 같으면
+**구간·추천 예시** — 위 34번 상행 학기 평일 상대 등급으로
 
 ```mermaid
 gantt
-    title 34번 상행 · 학기 · 평일 (예시)
+    title 34번 상행 · 학기 · 평일 (상대 등급, 1~5월)
     dateFormat HH
     axisFormat %H시
-    section 등급
-    T1 여유 (여유 구간 1) :done, 06, 2h
-    T2 보통 :active, 08, 1h
-    T3 혼잡 (혼잡 구간 1, 피크 10시) :crit, 09, 3h
-    T2 보통 :active, 12, 1h
-    T3 혼잡 (혼잡 구간 2) :crit, 13, 4h
-    T1 여유 (여유 구간 2) :done, 20, 2h
+    section 상대 등급
+    한산 :done, 06, 2h
+    보통 :active, 08, 1h
+    붐빔 :crit, 09, 1h
+    보통 :active, 10, 2h
+    붐빔 :crit, 12, 2h
+    보통 :active, 14, 1h
+    붐빔 (피크 15시) :crit, 15, 3h
+    보통 :active, 18, 1h
+    한산 :done, 19, 2h
 ```
 
-→ `time_windows.csv`: 혼잡 "09~11시(피크 10시)", "13~16시" / 여유 "06~07시", "20~21시"
-→ `recommendations.csv`: 9시 혼잡 → **7시(여유)** 추천 (8시는 보통이라 여유 우선), 16시 혼잡 → **20시(여유)** 추천 (거리 제한 없이 가장 가까운 여유)
+→ `time_windows.csv`: 붐빔 "9시", "12~13시", "15~17시" / 한산 "06~07시", "19~20시", "22시"
+→ `recommendations.csv`: 9시 → **7시(한산)**, 16시 → **19시(한산)**, 12시 → 11시(보통, ±3시간 안에 한산 없음)
 
 ---
 
 ## 6. (진행하지 않음) 재차율 예측 모델
 
-2026-10-06 팀 결정: 목표는 재차율 예측이 아니라 **혼잡 정도와 빈 시간대**이므로, 그래디언트 부스팅 예측 모델은 만들지 않고 5장의 알고리즘을 확장했다 (버스 단위 등급, 여유 구간, 추천 개선, 상행/하행 구분).
+2026-10-06 팀 결정: 목표는 재차율 예측이 아니라 **혼잡 정도와 빈 시간대**이므로, 그래디언트 부스팅 예측 모델은 만들지 않고 5장의 알고리즘을 확장했다.
 
 ---
 
@@ -344,10 +354,12 @@ erDiagram
         string period PK "학기/시험/방학/계절학기"
         string day_type PK "평일/토요일/일요일·공휴일"
         string tzon PK "00~23"
-        string grade "T1/T2/T3"
-        string grade_name "여유/보통/혼잡"
+        bool reliable "관측 3일 이상"
+        string grade_name "얼마나: 여유/보통/혼잡"
+        string rel_grade_name "언제: 한산/보통/붐빔"
         float level "보정 수준 L"
-        int n_days "관측일 수"
+        float seg_level "붐비는 구간"
+        string seg_grade_name
         string peak_sttn_label "그 시간 가장 붐비는 정류장"
     }
     PATTERN_BASE {
@@ -358,11 +370,11 @@ erDiagram
         string tzon PK
         string direction "상행/하행"
         string sttn_label "원주의료원(상행)"
-        string grade
+        bool reliable
         string grade_name
+        string rel_grade_name
         float level
         float congested_days_ratio "F"
-        float duration_hours "Dt"
     }
     PATTERN_ROUTE {
         string rte_id PK
@@ -374,12 +386,13 @@ erDiagram
         string base_no FK
         string rte_no
         string sttn_label
-        string grade
+        string grade_name
+        string rel_grade_name
         float segment_stops "Ds"
     }
     TIME_WINDOWS {
         string scope "버스/정류장"
-        string kind "혼잡/여유"
+        string kind "붐빔/한산"
         string base_no FK
         string direction
         string sttn_label "정류장 단위만"
@@ -388,8 +401,8 @@ erDiagram
         string start_tzon
         string end_tzon
         int hours
-        string peak_tzon "혼잡: 가장 붐비는"
-        string calmest_tzon "여유: 가장 한산한"
+        string peak_tzon "붐빔: 가장 붐비는"
+        string calmest_tzon "한산: 가장 한산한"
     }
     RECOMMENDATIONS {
         string scope "버스/정류장"
@@ -398,15 +411,16 @@ erDiagram
         string sttn_label
         string period
         string day_type
-        string from_tzon "혼잡한 시간"
+        string from_tzon "붐비는 시간"
         string rec_tzon "추천 시간"
-        string rec_grade_name "여유/보통"
-        int shift_hours "음수=더 일찍"
+        string rec_rel_grade_name "한산/보통"
+        int shift_hours "±3, 음수=더 일찍"
     }
     GRADE_THRESHOLDS {
-        string scope PK "버스/정류장"
+        string scope PK "버스/버스(붐비는 구간)/정류장"
         float t_low
         float t_high
+        int min_days
         string date_min
         string date_max
         bool provisional
@@ -416,17 +430,18 @@ erDiagram
     PATTERN_BASE ||--o{ PATTERN_ROUTE : "기본번호 → 변형"
     BUS_HOURLY ||--o{ TIME_WINDOWS : "버스 단위 구간"
     PATTERN_BASE ||--o{ TIME_WINDOWS : "정류장 단위 구간"
-    BUS_HOURLY ||--o{ RECOMMENDATIONS : "T3 칸마다 추천"
-    PATTERN_BASE ||--o{ RECOMMENDATIONS : "T3 칸마다 추천"
-    GRADE_THRESHOLDS ||--o{ BUS_HOURLY : "등급 경계"
+    BUS_HOURLY ||--o{ RECOMMENDATIONS : "붐빔 칸마다 추천"
+    PATTERN_BASE ||--o{ RECOMMENDATIONS : "붐빔 칸마다 추천"
+    GRADE_THRESHOLDS ||--o{ BUS_HOURLY : "전체 등급 경계"
 ```
 
-| 웹에서 보여줄 것 | 쓸 파일 |
+| 웹에서 보여줄 것 | 쓸 파일 · 컬럼 |
 |---|---|
-| "34번 상행, 지금(학기 평일 8시) 혼잡" | `bus_hourly.csv` |
-| "원주의료원(상행) 정류장 8시 혼잡" | `pattern_base.csv` |
-| "34번 상행: 08~18시 혼잡 / 06시·22시 여유" | `time_windows.csv` |
-| "9시는 혼잡해요 → 6시에 타면 여유" | `recommendations.csv` |
+| "34번 상행, 학기 평일 9시: **혼잡** (그날 중에서도 **붐비는 시간**)" | `bus_hourly.csv` · `grade_name` + `rel_grade_name` |
+| "원주의료원(상행) 정류장 9시 혼잡" | `pattern_base.csv` |
+| "34번 상행: 9시·12~13시·15~17시 붐빔 / 06~07시·19~20시 한산" | `time_windows.csv` |
+| "9시는 붐벼요 → 7시에 타면 한산" | `recommendations.csv` |
+| 관측이 적어 참고만 할 칸 | 모든 표의 `reliable = False` |
 | 등급 범례 | `grade_thresholds.csv` |
 
 - 위치: `data/result/51130/2025/` (CSV, UTF-8 BOM). **git에 포함**되어 레포에서 바로 받을 수 있다 (`data/agg/`, `data/ref/`도 포함, `data/raw/`·`data/clean/`은 용량 때문에 제외).
@@ -436,21 +451,21 @@ erDiagram
 
 ---
 
-## 8. 현재 진행 상황 (2026-10-06)
+## 8. 현재 진행 상황 (2026-11-22)
 
 ```mermaid
 flowchart LR
-    P1["① holidays<br/>✅ 2025"]:::done
-    P2["② reference<br/>🔶 1~5월"]:::part
-    P3["③ collect<br/>🔶 1/1~5/31<br/>(약 7일 더)"]:::part
-    P4["④ clean<br/>✅ 코드 / 부분 데이터"]:::done
+    P1["① holidays<br/>✅ 2025·2026"]:::done
+    P2["② reference<br/>✅ 12개월"]:::done
+    P3["③ collect<br/>✅ 2025 365일"]:::done
+    P4["④ clean<br/>✅ 1년치"]:::done
     P5["⑤ aggregate<br/>✅ 코드"]:::done
-    P6["⑥ pattern<br/>✅ 버스·정류장 등급<br/>혼잡·여유 구간 · 추천"]:::done
-    P7["등급 최종 기준<br/>⬜ 1년치 수집 후"]:::todo
+    P6["⑥ pattern<br/>✅ 전체·상대 등급 · 신뢰 표시<br/>붐빔·한산 구간 · 추천"]:::done
+    P7["⑦⑧ build-db · serve<br/>✅ API 10종 · 프로토타입"]:::done
     P1 --> P4
     P2 --> P4
     P3 --> P4 --> P5
-    P4 --> P6 --> P7
+    P4 --> P6 --> P7 --> P8["등급 최종 기준<br/>⬜ 결정 필요"]:::todo
 
     classDef done fill:#d4edda,stroke:#28a745
     classDef part fill:#fff3cd,stroke:#d39e00
