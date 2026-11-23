@@ -20,7 +20,10 @@
   header { background: #0f2a5c; color: #fff; padding: 18px 24px; }
   header h1 { margin: 0; font-size: 20px; }
   header p { margin: 4px 0 0; font-size: 13px; opacity: .8; }
-  nav { display: flex; gap: 6px; padding: 0 16px; max-width: 1180px; margin: 12px auto 0; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px; max-width: 1180px; margin: 12px auto 0; }
+  nav button { white-space: nowrap; }
+  main > * { min-width: 0; }
+  .card { min-width: 0; overflow-x: auto; }
   nav button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 8px 16px; cursor: pointer; font: inherit; }
   nav button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
   main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
@@ -454,7 +457,7 @@ async function loadInsights() {
 
 // ---------------- 실시간 지도 ----------------
 // 위치·도착 = TAGO 실시간 (서버가 60초 캐시) / 혼잡 = 2025 같은 조건 패턴 (예상)
-const live = { status: null, map: null, buses: [], lines: [], stops: [], timer: null, route: "", lineCache: {}, inited: false, busy: false };
+const live = { status: null, map: null, buses: [], lines: [], stops: [], timer: null, route: "", lineCache: {}, inited: false, busy: null };
 const ROUTE_COLORS = ["#1d4ed8", "#0f766e", "#b45309", "#be185d", "#4d7c0f", "#7c3aed"];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const liveOn = () => $("tab-live").classList.contains("on");
@@ -538,11 +541,14 @@ async function drawRoute() {
 }
 
 async function loadBuses() {
-  if (live.busy) return;
-  live.busy = true;
-  $("live-updated").textContent = "갱신 중…";
+  // 같은 노선을 받는 중이면 또 부르지 않는다. 노선을 바꾸면 새로 부르고, 늦게 온 이전 응답은 버린다.
+  const route = live.route;
+  if (live.busy === route) return;
+  live.busy = route;
+  $("live-updated").textContent = "갱신 중… (처음엔 1~2분 걸릴 수 있어요)";
   try {
-    const r = await get("/api/live/buses" + (live.route ? "?" + q({ base_no: live.route }) : ""));
+    const r = await get("/api/live/buses" + (route ? "?" + q({ base_no: route }) : ""));
+    if (route !== live.route) return;
     live.buses.forEach((o) => o.setMap(null)); live.buses = [];
     const at = r.fetched_at ? new Date(r.fetched_at).toLocaleTimeString("ko-KR") : "-";
     $("live-updated").textContent = `위치 기준 ${at} · 60초마다 자동 갱신`;
@@ -575,9 +581,10 @@ async function loadBuses() {
       o.setMap(live.map); live.buses.push(o);
     }
   } catch (e) {
+    if (route !== live.route) return;
     $("live-updated").textContent = "갱신 실패";
     $("live-msg").textContent = e.message;
-  } finally { live.busy = false; }
+  } finally { if (live.busy === route) live.busy = null; }
 }
 
 async function loadArrivals(nodeId, name) {
