@@ -26,6 +26,20 @@ python -m bus_congestion serve --year 2025 --host 0.0.0.0   # 같은 네트워�
 - 프론트 개발 서버(다른 포트)에서 호출할 수 있도록 CORS를 모두 허용한다(GET만).
 - 프로토타입을 다른 주소의 API와 쓰려면 `/?api=http://서버주소:8000`.
 
+### 2.1 배포 — Render (GitHub 연동, 팀 결정 2026-11-23)
+GitHub 자체는 Python 서버를 계속 실행할 수 없어서, **GitHub 레포를 연결한 Render 무료 웹 서비스**로 배포한다. 설정은 레포 루트의 [`render.yaml`](../render.yaml).
+- 빌드: `pip install -r requirements.txt && python -m bus_congestion build-db --year 2025` (DB는 git의 결과 CSV로 매번 생성)
+- 실행: `python -m bus_congestion serve --year 2025 --host 0.0.0.0 --port $PORT`, 상태 확인 `/api/meta`
+- 지역 singapore, Python 3.12.10
+- **main에 push하면 자동 재배포**된다 → 결과를 바꾸려면 로컬에서 `pattern` 실행 → `data/result` 커밋·push.
+- 무료 요금제: 15분간 요청이 없으면 잠들고, 다음 첫 요청에 30초~1분 걸린다 (시연 전 한 번 미리 접속).
+
+처음 한 번 (레포 관리자가 직접):
+1. https://render.com 가입 → "GitHub로 로그인"
+2. Dashboard → **New → Blueprint** → `Nuloi/team8-capstone` 레포 선택 (GitHub 접근 권한 허용)
+3. `render.yaml`이 읽히면 **Apply** → 빌드 로그에서 `DB 생성` → 서비스 상태 Live 확인
+4. 주소 `https://team8-bus-congestion.onrender.com` (이름이 이미 쓰이고 있으면 Render가 뒤에 글자를 붙임 — 대시보드에서 확인) → 프론트 가이드의 서버 주소로 공유
+
 ## 3. DB 테이블 (`src/bus_congestion/db.py`)
 | 테이블 | 출처 | 용도 |
 |---|---|---|

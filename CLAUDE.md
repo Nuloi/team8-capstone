@@ -93,6 +93,7 @@ data/                코드가 만든다. ref/ agg/ result/ 는 커밋, raw/ cle
 .env                 인증키 (git 제외, Claude는 읽지 않음)
 .env.example         .env 템플릿
 pyproject.toml / requirements.txt
+render.yaml          Render 배포 설정 (GitHub main push → 자동 배포, docs/backend_design.md 2.1)
 ```
 - 아직 없는 모듈(← 표시)은 해당 단계에서 만든다. 빈 파일을 미리 만들지 않는다.
 - 설정값·목록은 코드에 박지 않고 `config/`에서 읽는다. CLAUDE.md의 표와 `config/` 내용이 다르면 `config/`가 기준이며, 바꿀 때는 둘 다 고친다.
@@ -210,7 +211,8 @@ pyproject.toml / requirements.txt
 ## 확인 필요 (미해결)
 - `opr_trntm`(운행회차)의 정확한 의미 — 같은 회차가 여러 시간대에 나옴 (`dow_cd`는 1=일요일로 확인됨)
 - 원주 시내버스 실제 좌석 수 (현재 25석 가정 — 바뀌면 `seats` 수정 후 `pattern → build-db`), 집계표 `congested_ratio` 기준값
-- 웹 팀원과 API 응답 형식 최종 합의 (현재 docs/backend_design.md가 초안), 배포 방식 미정(현재 로컬)
+- 웹 팀원과 API 응답 형식 최종 합의 (현재 docs/backend_design.md가 초안)
+- 배포: Render(GitHub 연동)로 결정(2026-11-23). **main push = 자동 재배포**이므로 push 전 테스트 필수. 실제 서비스 주소 확정 후 frontend_guide.md 갱신
 - `item`이 1건일 때 리스트가 아닌 객체로 오는지 (코드는 둘 다 처리함)
 - 같은 `rte_no`에 서로 다른 `rte_id`가 여럿인 경우가 있음(예: `2-1하궁` ×3). 기본번호 합산에는 문제없지만 변형별 보기에서 구분 표시 방법 필요.
 - 미래캠퍼스 정류장 목록·수동 포함 노선을 어디에 둘지(설정 파일 위치·형식)는 코드 구조를 정할 때 결정.

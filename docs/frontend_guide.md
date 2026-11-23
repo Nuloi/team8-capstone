@@ -6,15 +6,16 @@
 ## 0. 먼저 알아둘 것
 | 항목 | 내용 |
 |---|---|
-| 서버 주소 | `http://<서버 IP>:8000` (로컬 실행 시 `http://127.0.0.1:8000`) |
-| API 문서 | `http://<서버>:8000/docs` — 모든 엔드포인트를 브라우저에서 직접 호출해 볼 수 있음 |
-| 프로토타입 | `http://<서버>:8000/` — 이 API로 만든 참고 화면 (디자인·흐름 참고용) |
+| 서버 주소 | **배포:** `https://team8-bus-congestion.onrender.com` (Render, 실제 주소는 백엔드 담당에게 확인) · **로컬:** `http://127.0.0.1:8000` |
+| API 문서 | `<서버 주소>/docs` — 모든 엔드포인트를 브라우저에서 직접 호출해 볼 수 있음 |
+| 프로토타입 | `<서버 주소>/` — 이 API로 만든 참고 화면 (디자인·흐름 참고용) |
+| 첫 요청이 느릴 때 | 배포 서버는 무료 요금제라 15분간 안 쓰면 잠듦 → 첫 요청 30초~1분. 로딩 표시를 넣고, 시연 전 한 번 접속해 깨워두기 |
 | 방식 | 모두 `GET`, 응답은 JSON. CORS 허용 → 다른 포트의 개발 서버에서 바로 `fetch` 가능 |
 | 데이터 성격 | **2025년 합성데이터 기반 패턴**. **실시간 아님** → 화면에 반드시 안내문 표시 (`/api/meta`의 `notice`) |
 | 한글 파라미터 | `상행`, `학기` 등은 URL 인코딩 필요 → `URLSearchParams` 쓰면 자동 처리 |
 
 ```js
-const API = "http://127.0.0.1:8000";
+const API = "https://team8-bus-congestion.onrender.com";   // 로컬 테스트: "http://127.0.0.1:8000"
 const q = (o) => new URLSearchParams(o).toString();
 async function get(path) {
   const r = await fetch(API + path);
