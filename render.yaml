@@ -2,11 +2,11 @@
 # 배포 방법: docs/backend_design.md "배포" 참고
 services:
   - type: web
-    name: team8-bus-congestion        # 주소: https://team8-bus-congestion.onrender.com (이름이 이미 있으면 뒤에 글자가 붙음)
+    name: team8-bus-congestion-test        # 주소: https://team8-bus-congestion.onrender.com (이름이 이미 있으면 뒤에 글자가 붙음)
     runtime: python
     plan: free                        # 무료: 15분 동안 요청이 없으면 잠들고, 다음 첫 요청에 30초~1분 걸림
     region: singapore                 # 한국과 가장 가까운 지역
-    branch: main
+    branch: test
     # 설치 후 결과 CSV(data/result, git에 포함)로 SQLite DB를 만든다
     buildCommand: pip install -r requirements.txt && python -m bus_congestion build-db --year 2025
     # Render가 정해주는 포트($PORT)로 외부에 연다
