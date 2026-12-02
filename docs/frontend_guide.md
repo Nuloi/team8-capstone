@@ -72,6 +72,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 | 노선도(정류장 순서) 색칠 / 히트맵 | `GET /api/routes/{no}/stops` |
 | 시간 하나 눌렀을 때 추천 | `GET /api/recommend` |
 | 요일·기간 비교 표 | `GET /api/routes/{no}/compare` |
+| 시간 선택 목록 (배차 없는 시간 제외) | `GET /api/routes/{no}/service_hours` |
 | 정류장 검색 | `GET /api/stops/search?q=` |
 | 통학 경로 (정류장 → 학교) | `GET /api/trip` |
 | 요약·랭킹 | `GET /api/insights` |
@@ -186,6 +187,12 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
   {"period": "학기", "day_type": "토요일", "grade_name": "여유", "busy_pax": 22, "seat_prob": 0.923, "reliable": true},
   "... 외 10개"
 ]}
+```
+
+### 4.8.1 `GET /api/routes/{base_no}/service_hours?direction` — 운행 시간대
+기간·요일과 관계없이 운행 기록이 한 번이라도 있는 시간대. "선택한 시간 기준으로 보기"의 시간 목록에 쓴다.
+```json
+{"base_no": "30", "direction": "상행", "hours": ["06", "07", "...", "23"]}
 ```
 
 ### 4.9 `GET /api/stops/search?q=원주역[&now=true]` — 정류장 검색
