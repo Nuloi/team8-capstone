@@ -206,6 +206,14 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
         rows.sort(key=lambda r: (PERIODS.index(r["period"]), DAY_TYPES.index(r["day_type"])))
         return {"conditions": {"direction": direction, "tzon": tzon}, "rows": rows}
 
+    @app.get("/api/routes/{base_no}/service_hours", tags=["노선"], summary="운행 기록이 있는 시간대 (시간 선택용)")
+    def route_service_hours(base_no: str, direction: Direction):
+        """기간·요일과 관계없이 한 번이라도 운행 기록이 있는 시간대. 배차가 아예 없는 시간은 빠진다."""
+        route_or_404(base_no)
+        rows = query("SELECT DISTINCT tzon FROM bus_hourly WHERE base_no=? AND direction=? ORDER BY tzon",
+                     (base_no, direction))
+        return {"base_no": base_no, "direction": direction, "hours": [r["tzon"] for r in rows]}
+
     # ---- 정류장 ---------------------------------------------------------
     @app.get("/api/stops/search", tags=["정류장"], summary="정류장 이름 검색 → 지나는 노선·방향 (+ 지금 혼잡)")
     def stop_search(q: str = Query(..., min_length=1, description="정류장 이름 일부 (예: 원주역)"),
