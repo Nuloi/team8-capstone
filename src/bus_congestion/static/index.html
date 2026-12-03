@@ -99,6 +99,12 @@
         <label>요일 <select id="daytype"></select></label>
         <button class="primary" id="now-btn">지금 기준으로 보기</button>
       </div>
+      <div class="controls" style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--line)">
+        <label>날짜 <input type="date" id="at-date" min="2025-01-01" max="2026-12-31"></label>
+        <label>시간 <select id="at-hour"></select></label>
+        <button class="primary" id="at-btn">선택한 시간 기준으로 보기</button>
+        <span class="muted" style="font-size:12px; align-self:center">날짜의 학기·요일(공휴일 포함)을 자동으로 판단해 그 시간부터 3시간 뒤까지 앉아갈 확률을 보여줍니다. 시간 목록에는 이 노선·방향에 배차가 있는 시간만 나옵니다.</span>
+      </div>
     </section>
 
     <section class="card" id="now-card" style="display:none">
@@ -253,7 +259,17 @@ async function init() {
   $("direction").onclick = (e) => { if (e.target.dataset.v) { state.direction = e.target.dataset.v; refresh(); } };
   $("period-sel").onchange = (e) => { state.period = e.target.value; refresh(); };
   $("daytype").onchange = (e) => { state.day_type = e.target.value; refresh(); };
-  $("now-btn").onclick = showNow;
+  $("now-btn").onclick = () => showNow();
+  // 시간 지정: 기본값은 오늘(한국 시간)·다음 정시 (배차 없는 시간이면 그다음 운행 시간)
+  const kst = new Date(Date.now() + 9 * 3600e3);
+  $("at-date").value = kst.toISOString().slice(0, 10);
+  state.atHour = Math.min(kst.getUTCHours() + 1, 23);
+  $("at-hour").onchange = (e) => { state.atHour = Number(e.target.value); };
+  $("at-btn").onclick = () => {
+    if (!$("at-date").value) { alert("날짜를 선택하세요."); return; }
+    if ($("at-hour").value === "") { alert("이 노선·방향은 운행 기록이 있는 시간이 없습니다."); return; }
+    showNow({ date: $("at-date").value, hour: $("at-hour").value });
+  };
   $("stop-btn").onclick = searchStops;
   $("stop-q").onkeydown = (e) => { if (e.key === "Enter") searchStops(); };
   $("ins-period").onchange = loadInsights; $("ins-daytype").onchange = loadInsights;
@@ -263,8 +279,23 @@ async function init() {
 // ---------------- 노선별 보기 ----------------
 const cond = () => ({ direction: state.direction, period: state.period, day_type: state.day_type });
 
+// 시간 선택 목록: 이 노선·방향에 배차가 있는 시간만. 고른 시간이 없으면 그다음(없으면 마지막) 운행 시간으로.
+async function loadServiceHours() {
+  const key = `${state.route}|${state.direction}`;
+  if (state.hoursKey === key) return;
+  const { hours } = await get(`/api/routes/${state.route}/service_hours?${q({ direction: state.direction })}`);
+  state.hoursKey = key;
+  const hs = hours.map(Number);
+  $("at-hour").innerHTML = hs.map((h) => `<option value="${h}">${String(h).padStart(2, "0")}:00 (${h}시)</option>`).join("");
+  if (hs.length) {
+    const pick = hs.includes(state.atHour) ? state.atHour : (hs.find((h) => h > state.atHour) ?? hs[hs.length - 1]);
+    $("at-hour").value = String(pick);
+  }
+}
+
 async function refresh() {
   [...$("direction").children].forEach((b) => b.classList.toggle("on", b.dataset.v === state.direction));
+  loadServiceHours().catch((e) => console.warn("운행 시간 목록을 불러오지 못했습니다", e));
   const [hourly, windows, stops] = await Promise.all([
     get(`/api/routes/${state.route}/hourly?${q(cond())}`),
     get(`/api/routes/${state.route}/windows?${q(cond())}`),
@@ -381,24 +412,30 @@ async function selectHour(tzon) {
     state.meta.periods.map((p) => `<tr><th>${p}</th>${days.map((d) => cell(p, d)).join("")}</tr>`).join("");
 }
 
-async function showNow() {
+// at = { date: "YYYY-MM-DD", hour } 이면 지정한 시간 기준, 없으면 지금 기준
+async function showNow(at) {
   try {
-    const now = await get(`/api/now?${q({ base_no: state.route, direction: state.direction })}`);
+    const now = await get(`/api/now?${q({ base_no: state.route, direction: state.direction, ...(at || {}) })}`);
+    const here = at ? "선택" : "지금";
     state.period = now.period; state.day_type = now.day_type;
     $("period-sel").value = now.period; $("daytype").value = now.day_type;
     state.tzon = String(now.hour).padStart(2, "0");
     await refresh();
-    $("status-title").textContent = `지금 (${now.date} ${now.weekday} ${now.hour}시${now.holiday_name ? " · " + now.holiday_name : ""})`;
+    $("status-title").textContent = `${here} (${now.date} ${now.weekday} ${now.hour}시${now.holiday_name ? " · " + now.holiday_name : ""})`;
     if (!now.current) $("status").innerHTML = `<span class="muted">${now.message}</span>`;
-    const cells = [now.current, ...now.next_hours].filter(Boolean);
+    const nowTzon = String(now.hour).padStart(2, "0");
+    // 고른 시간에 운행 기록이 없어도 그 칸을 빼지 않고 "운행 기록 없음"으로 보여준다
+    const cells = [now.current || { tzon: nowTzon, grade: null, message: "운행 기록 없음" }, ...now.next_hours];
     $("now-card").style.display = "";
-    $("now-title").textContent = `${state.route}번 ${state.direction} · 지금부터 ${now.next_hours.length}시간 (${now.period} ${now.day_type})`;
+    $("now-title").textContent = `${state.route}번 ${state.direction} · ` +
+      (at ? `${now.date} ${now.weekday} ${now.hour}시` + (now.next_hours.length ? "부터" : "") : "지금부터") +
+      (now.next_hours.length ? ` ${now.next_hours.length}시간` : (at ? "" : " (이후 시간대 없음)")) + ` (${now.period} ${now.day_type}${now.holiday_name ? " · " + now.holiday_name : ""})`;
     $("now-strip").innerHTML = cells.map((c) => c.grade ? `
       <div class="${now.best_in_window && now.best_in_window.tzon === c.tzon ? "best" : ""}">
-        <div><b>${hourLabel(c.tzon)}</b>${c.tzon === state.tzon ? " (지금)" : ""}</div>
+        <div><b>${hourLabel(c.tzon)}</b>${c.tzon === nowTzon ? ` (${here})` : ""}</div>
         <div style="margin:6px 0">${gradeBadge(c.grade, c.grade_name)}</div>
         <div class="seat">앉아갈 ${pct(c.seat_prob)}</div>${seatBar(c.seat_prob)}
-      </div>` : `<div><b>${hourLabel(c.tzon)}</b><div class="muted">${c.message}</div></div>`).join("");
+      </div>` : `<div><b>${hourLabel(c.tzon)}</b>${c.tzon === nowTzon ? ` (${here})` : ""}<div class="muted" style="margin-top:6px">${c.message}</div></div>`).join("");
     $("now-basis").textContent = (now.best_in_window ? `파란 테두리 = 이 중 가장 앉아가기 좋은 시간. ` : "") + now.basis;
   } catch (e) { alert(e.message); }
 }
