@@ -110,6 +110,12 @@ def test_compare(env):
     assert [(r["period"], r["day_type"]) for r in rows] == [("학기", "평일")]
 
 
+def test_service_hours(env):
+    r = env[2].get("/api/routes/34/service_hours?direction=상행").json()
+    assert r["hours"] == sorted(set(r["hours"])) and "08" in r["hours"] and "03" not in r["hours"]
+    assert env[2].get("/api/routes/999/service_hours?direction=상행").status_code == 404
+
+
 def test_now(env):
     c = env[2]
     r = c.get("/api/now?base_no=34&direction=상행&date=2025-03-04&hour=8").json()
