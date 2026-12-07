@@ -84,7 +84,7 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
         title="원주 미래캠퍼스 버스 혼잡도 API",
         version="0.3.0",
         description="8조 캡스톤. 노선·방향·정류장·기간·요일·시간대별 혼잡 등급, 앉아갈 확률, 덜 붐비는 시간, "
-                    "통학 경로 비교를 제공합니다.\n\n" + NOTICE,
+                    "경로 선택(정류장 → 캠퍼스·정류장) 비교를 제공합니다.\n\n" + NOTICE,
     )
     # 프론트 개발 서버(다른 포트)에서 호출할 수 있게 허용. 조회 전용 API라 GET만 연다.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
@@ -256,8 +256,8 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
             r.pop("sttn_label"), r.pop("direction")
         return {"stop": head, "hours": rows}
 
-    # ---- 통학 경로 ---------------------------------------------------------
-    @app.get("/api/trip", tags=["통학"], summary="출발 정류장 → 미래캠퍼스 또는 도착 정류장: 탈 수 있는 노선과 좋은 탑승 시간")
+    # ---- 경로 선택 ---------------------------------------------------------
+    @app.get("/api/trip", tags=["경로"], summary="출발 정류장 → 미래캠퍼스 또는 도착 정류장: 탈 수 있는 노선과 좋은 탑승 시간")
     def trip(from_sttn: str = Query(..., description="출발 정류장 ID. 쉼표로 여러 개 가능(같은 이름의 길 건너편 정류장 포함)"),
              to: str = Query("campus", description="'campus'(미래캠퍼스 정류장 중 가장 먼저 닿는 곳) 또는 도착 정류장 ID "
                                                   "(쉼표로 여러 개 가능)"),
