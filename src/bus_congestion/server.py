@@ -356,10 +356,11 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
             return result
 
         # 탈 시간 ~ ahead시간 뒤(23시까지) 안에서만 추천. 시간마다 가장 좋은 노선 1개, 그중 가장 좋은 시간 = best_in_window.
-        # 순서: 관측 3일 이상 → 앉아갈 확률 → 가는 동안 등급 → 가는 동안 최대 인원 → 정류장 수
+        # 순서: 관측 3일 이상 → 앉아갈 확률 → 가는 동안 등급 → 고른 시간에 가까운 순 → 정류장 수 적은 순(덜 돌아감)
+        #       → 가는 동안 최대 인원
         def rank(o, h):
             return (not h["reliable"], -h["seat_prob"], GRADE_RANK.get(h["ride_grade"], 9),
-                    h["crowded_busy_pax"] or 0, o["n_stops"])
+                    int(h["tzon"]) - hour, o["n_stops"], h["crowded_busy_pax"] or 0)
         window = []
         for t in (f"{x:02d}" for x in range(hour, min(hour + ahead, 23) + 1)):
             cands = [(rank(o, h), o, h) for o in options for h in o["hours"]
@@ -373,7 +374,7 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
                            "ride_grade_name": h["ride_grade_name"], "reliable": h["reliable"],
                            "n_routes": len(cands), "_key": key})
         served = [w for w in window if w["base_no"]]
-        top = min(served, key=lambda w: (w["_key"], w["tzon"])) if served else None
+        top = min(served, key=lambda w: w["_key"]) if served else None
         for w in served:
             w.pop("_key")
         result.update(hour=hour, window=window,
