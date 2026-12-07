@@ -74,7 +74,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 | 요일·기간 비교 표 | `GET /api/routes/{no}/compare` |
 | 시간 선택 목록 (배차 없는 시간 제외) | `GET /api/routes/{no}/service_hours` |
 | 정류장 검색 | `GET /api/stops/search?q=` |
-| 통학 경로 (정류장 → 학교) | `GET /api/trip` |
+| 통학 경로 (정류장 → 학교 또는 정류장 → 정류장 구간) | `GET /api/trip` |
 | 요약·랭킹 | `GET /api/insights` |
 | **실시간 지도** (버스 위치·도착 + 예상 혼잡) | `GET /api/live/status`, `/api/live/routes/{no}`, `/api/live/buses`, `/api/live/arrivals` (4.13) |
 
@@ -209,8 +209,14 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 }
 ```
 
-### 4.10 `GET /api/trip?from_sttn=4388781[&to=campus][&period&day_type&tzon]` — 통학 경로
+### 4.10 `GET /api/trip?from_sttn=4388781[&to=campus][&date=YYYY-MM-DD&hour=8][&period&day_type&tzon]` — 통학 경로 · 구간 지정
 출발 정류장에서 **미래캠퍼스**(기본, 가장 먼저 닿는 캠퍼스 정류장)나 지정 정류장(`to=정류장ID`)까지 탈 수 있는 노선 비교.
+- **구간 지정**: `from_sttn`·`to` 모두 쉼표로 여러 ID를 줄 수 있다. 같은 이름의 길 건너편 정류장 ID를 모두 보내면
+  같은 노선·방향에서 출발이 도착보다 앞서는 조합만 남아 **방향이 자동으로 정해진다**.
+  화면은 정류장 이름에서 괄호 부분을 뗀 이름(예: `원주역`)으로 묶어 ID를 모아 보낸다.
+  '하차전용' 정류장은 출발에서, '승차전용' 정류장은 도착에서 빠진다.
+- `date`를 주면 학사일정으로 기간·요일을 정한다(`period`·`day_type` 무시, 범위 밖 날짜는 404). `service_hours` = 그 조건에서 운행 기록이 있는 시간(시간 선택 목록용).
+- `hour`를 주면 **그 시간부터 3시간 뒤까지**(`ahead`, 23시까지)만 추천한다. `window` = 시간마다 가장 좋은 노선 1개(운행 없으면 `{"tzon", "base_no": null, "message": "운행 기록 없음"}`), `best_in_window` = 그중 가장 좋은 시간. 순서: 관측 3일 이상 → 앉아갈 확률 → 가는 동안 등급 → 가는 동안 최대 인원 → 정류장 수.
 - `seat_prob` = **타는 정류장 기준** 앉아갈 확률 (탈 때 앉으면 내릴 때까지 앉아 감)
 - `ride_grade_name` = 타고 가는 동안 가장 혼잡한 등급, `crowded_stop` = 그 정류장
 - `best_by_hour` = 시간대별 추천 노선 (앉아갈 확률 → 혼잡 → 정류장 수 순)
@@ -221,7 +227,11 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
      "hours": [{"tzon": "08", "seat_prob": 0.467, "ride_grade_name": "보통", "crowded_stop": "무수막마을(상행)", "crowded_busy_pax": 39, "reliable": true}]},
     {"base_no": "34-1", "direction": "상행", "to": "연세대정문(상행)", "n_stops": 12, "hours": ["..."]}
   ],
-  "best_by_hour": {"08": {"base_no": "34-1", "direction": "상행", "seat_prob": 0.468, "ride_grade_name": "보통"}}
+  "best_by_hour": {"08": {"base_no": "34-1", "direction": "상행", "seat_prob": 0.468, "ride_grade_name": "보통"}},
+  "service_hours": ["06", "07", "..."],
+  "hour": 8,
+  "window": [{"tzon": "08", "base_no": "34-1", "direction": "상행", "seat_prob": 0.468, "ride_grade": "T2", "ride_grade_name": "보통", "reliable": true, "n_routes": 2}, "... 3시간 뒤까지"],
+  "best_in_window": {"tzon": "10", "base_no": "30", "direction": "상행", "seat_prob": 0.92, "ride_grade_name": "보통"}
 }
 ```
 - 캠퍼스 방향이 아닌 정류장(예: 원주역 시내방면)은 404 "목적지로 가는 미래캠퍼스 노선이 없습니다".
