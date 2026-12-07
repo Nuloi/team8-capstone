@@ -63,6 +63,12 @@
   ul.plain { margin: 0; padding-left: 18px; line-height: 1.8; }
   .list button { display: block; width: 100%; text-align: left; margin-bottom: 6px; cursor: pointer; white-space: normal; line-height: 1.5; }
   .notice { font-size: 12px; color: var(--muted); }
+  details#trip-more > summary { display: inline-block; cursor: pointer; padding: 8px 14px; border: 1px solid var(--line);
+                                border-radius: 8px; font-weight: 600; color: var(--accent); list-style: none; }
+  details#trip-more > summary::-webkit-details-marker { display: none; }
+  details#trip-more > summary::before { content: "▸ "; }
+  details#trip-more[open] > summary::before { content: "▾ "; }
+  details#trip-more[open] > summary { margin-bottom: 8px; }
   /* 실시간 지도 */
   #map { height: 460px; border-radius: 10px; border: 1px solid var(--line); background: #eef1f5; display: grid; place-items: center; }
   .bus-pin { padding: 3px 8px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 12px; border: 2px solid #fff;
@@ -163,11 +169,13 @@
       <h2 id="trip-title"></h2>
       <div id="trip-best-wrap">
         <p class="muted" id="trip-basis" style="margin:0 0 8px"></p>
-        <div class="strip" id="trip-best" style="margin-bottom:8px"></div>
         <p id="trip-reco" style="margin:0 0 14px"></p>
       </div>
-      <p class="muted">앉아갈 확률 = 타는 정류장에 자리가 있었던 날의 비율 (탈 때 앉으면 내릴 때까지 앉아 감)</p>
-      <table id="trip-table"></table>
+      <details id="trip-more">
+        <summary>전체 시간, 노선 보기</summary>
+        <p class="muted">앉아갈 확률 = 타는 정류장에 자리가 있었던 날의 비율 (탈 때 앉으면 내릴 때까지 앉아 감)</p>
+        <table id="trip-table"></table>
+      </details>
     </section>
   </div>
 
@@ -531,25 +539,23 @@ async function loadTrip() {
     const c = t.conditions;
     $("trip-title").textContent = `${trip.from.name} → ${trip.to.name}`;
     $("trip-basis").textContent = `${c.date} (${c.weekday}) · ${c.period} · ${c.day_type}` +
-      (c.holiday_name ? ` (${c.holiday_name})` : "") + ` — 2025년 같은 조건 패턴, ${hourLabel(String(t.hour ?? 0))}부터 3시간 뒤까지`;
-    const win = t.window || [];
-    const bestT = t.best_in_window && t.best_in_window.tzon;
-    $("trip-best-wrap").style.display = win.length ? "" : "none";
-    $("trip-best").innerHTML = win.map((w, i) => w.base_no ? `<div class="${w.tzon === bestT ? "best" : ""} ${w.reliable ? "" : "faded"}">
-      <div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div>
-      <div style="margin:4px 0"><b>${w.base_no}번</b> ${w.direction}</div>
-      <div class="seat">앉아갈 <b>${pct(w.seat_prob)}</b></div>${seatBar(w.seat_prob)}
-      <div style="margin-top:6px">${gradeBadge(w.ride_grade, "가는 동안 " + w.ride_grade_name)}</div></div>` :
-      `<div><div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div><div style="margin-top:10px" class="muted">운행 기록 없음</div></div>`).join("");
-    const b = t.best_in_window;
-    $("trip-reco").innerHTML = b ? `추천: <b>${hourLabel(b.tzon)} ${b.base_no}번 ${b.direction}</b> — 앉아갈 확률 ${pct(b.seat_prob)}, 가는 동안 ${b.ride_grade_name}`
-                                 : (t.message || "");
-    const winHours = new Set(win.map((w) => w.tzon));
-    const hours = Object.keys(t.best_by_hour).sort().filter((h) => !winHours.size || winHours.has(h));
+      (c.holiday_name ? ` (${c.holiday_name})` : "") + " — 2025년 같은 조건 패턴";
+    const selT = t.hour == null ? null : String(t.hour).padStart(2, "0");
+    const b = t.best_in_window, bestT = b && b.tzon, altT = t.alt_in_window && t.alt_in_window.tzon;
+    $("trip-best-wrap").style.display = "";
+    $("trip-reco").innerHTML = b
+      ? `추천 (${hourLabel(selT)} 앞뒤 3시간 중, 같은 조건이면 뒤 시간 먼저): <b>⭐ ${hourLabel(b.tzon)} ${b.base_no}번 ${b.direction}</b>` +
+        ` — 앉아갈 확률 ${pct(b.seat_prob)}, 가는 동안 ${b.ride_grade_name}` +
+        (t.alt_in_window ? `<br><span class="muted">☆ 후순위 (${t.alt_in_window.tzon === selT ? "고른 시간" : t.alt_in_window.tzon > selT ? "고른 시간 이후" : "고른 시간 이전"}):</span> ` +
+          `<b>${hourLabel(t.alt_in_window.tzon)} ${t.alt_in_window.base_no}번 ${t.alt_in_window.direction}</b>` +
+          ` — 앉아갈 확률 ${pct(t.alt_in_window.seat_prob)}, 가는 동안 ${t.alt_in_window.ride_grade_name}` : "")
+      : (t.message || "");
+    const hours = Object.keys(t.best_by_hour).sort();
     const head = `<tr><th>시간</th>${t.options.map((o) => `<th>${o.base_no}번<div class="muted">${o.to}까지 ${o.n_stops}정류장</div></th>`).join("")}<th>시간별 추천</th></tr>`;
     const rows = hours.map((h) => {
       const best = t.best_by_hour[h];
-      return `<tr><th>${h === bestT ? "⭐ " : ""}${hourLabel(h)}</th>` + t.options.map((o) => {
+      const sel = h === selT ? "outline:2px solid #111;outline-offset:-2px;" : "";
+      return `<tr style="${sel}"><th>${h === bestT ? "⭐ " : h === altT ? "☆ " : ""}${hourLabel(h)}${h === selT ? '<div class="muted">선택</div>' : ""}</th>` + t.options.map((o) => {
         const x = o.hours.find((y) => y.tzon === h);
         if (!x) return "<td>-</td>";
         const isBest = best.base_no === o.base_no && best.direction === o.direction;
@@ -558,8 +564,9 @@ async function loadTrip() {
       }).join("") + `<td><b>${best.base_no}번</b></td></tr>`;
     }).join("");
     $("trip-table").innerHTML = hours.length ? head + rows : "";
+    $("trip-more").style.display = hours.length ? "" : "none";
   } catch (e) {
-    $("trip-title").textContent = e.message; $("trip-table").innerHTML = ""; $("trip-best-wrap").style.display = "none";
+    $("trip-title").textContent = e.message; $("trip-table").innerHTML = ""; $("trip-best-wrap").style.display = "none"; $("trip-more").style.display = "none";
   }
 }
 
