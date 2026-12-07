@@ -73,7 +73,7 @@ GitHub 자체는 Python 서버를 계속 실행할 수 없어서, **GitHub 레�
 | 요일·기간 비교 | `GET /api/routes/{no}/compare?direction&tzon` | 기간×일자유형별 등급·앉아갈 확률 |
 | 지금 혼잡? + 다음 3시간 | `GET /api/now?base_no&direction[&date=YYYY-MM-DD&hour=H&ahead=3]` | 오늘(한국 시간)→기간·일자유형 판정 → 2025 같은 조건 패턴, `next_hours`(다음 N시간), `best_in_window`(이 중 가장 앉아가기 좋은 시간), 추천, 구간 |
 | **정류장 검색** | `GET /api/stops/search?q=원주역[&now=true]` | 이름 일부로 정류장 찾기(공백 무시) → 지나는 노선·방향, 지금 등급·앉아갈 확률 |
-| **통학 경로** | `GET /api/trip?from_sttn=ID[&to=campus\|정류장ID][&period&day_type&tzon]` | 탈 수 있는 노선별 시간대 비교: **타는 곳 앉아갈 확률**, 타고 가는 동안 가장 혼잡한 등급·정류장, 정류장 수 / `best_by_hour`(시간대별 추천 노선) |
+| **경로 선택** | `GET /api/trip?from_sttn=ID[&to=campus\|정류장ID][&period&day_type&tzon]` | 탈 수 있는 노선별 시간대 비교: **타는 곳 앉아갈 확률**, 타고 가는 동안 가장 혼잡한 등급·정류장, 정류장 수 / `best_by_hour`(시간대별 추천 노선) |
 | **요약 인사이트** | `GET /api/insights?period&day_type[&top=5]` | `sentences`(요약 문장), 가장 붐비는 버스·정류장 TOP N, 기간별 차이(학기 대비 %), 아침 7~9시 가장 앉아가기 좋은 시간 |
 
 | **실시간 지도** (2026-11-23) | `GET /api/live/status` · `/api/live/routes/{no}` · `/api/live/buses[?base_no]` · `/api/live/arrivals?node_id` | TAGO 버스 위치·도착 + 그 위치·도착 시각의 **예상 혼잡**(2025 패턴). 4.1 참고 |
@@ -94,7 +94,7 @@ GitHub 자체는 Python 서버를 계속 실행할 수 없어서, **GitHub 레�
 - 2027년 이후는 그해 학사일정(`config/academic_calendar.csv`)과 공휴일(`holidays --year`)을 추가하고 `build-db`.
 
 ## 5. 디자인 프로토타입 (`src/bus_congestion/static/index.html`)
-탭 4개: **노선별 보기 · 통학 경로 · 한눈에 요약 · 실시간 지도**
+탭 4개: **노선별 보기 · 경로 선택 · 한눈에 요약 · 실시간 지도**
 
 | 탭 | 영역 | 내용 | 사용 API |
 |---|---|---|---|
@@ -105,8 +105,8 @@ GitHub 자체는 Python 서버를 계속 실행할 수 없어서, **GitHub 레�
 | 노선별 | ⑤ 시간대 막대 그래프 | 막대 = **붐비는 날 인원(명)**, 색 = 등급, 점선 = 좌석 25명·혼잡 50명, 막대 위 = 붐빔·한산, 클릭 → ③④⑦ 갱신 | hourly |
 | 노선별 | ⑥ 구간 칩 / 히트맵 | 붐빔·한산 칩, 정류장 순서 × 시간대 히트맵 (🎓 = 미래캠퍼스 정류장) | windows, stops |
 | 노선별 | ⑦ 비교표 | 선택 시간의 기간 × 요일 등급 + 앉아갈 확률 | compare |
-| 통학 경로 | 정류장 검색 → 선택 | 검색 결과에 노선별 "지금" 등급·앉아갈 확률 | stops/search |
-| 통학 경로 | 노선 비교표 | 시간대 × 노선: 앉아갈 확률, 타고 가는 동안 혼잡, 추천 노선 강조 | trip |
+| 경로 선택 | 정류장 검색 → 선택 | 검색 결과에 노선별 "지금" 등급·앉아갈 확률 | stops/search |
+| 경로 선택 | 노선 비교표 | 시간대 × 노선: 앉아갈 확률, 타고 가는 동안 혼잡, 추천 노선 강조 | trip |
 | 요약 | 요약 문장 · TOP 5 · 아침 추천 | 가장 붐비는 버스·정류장, 기간별 차이, 아침 가장 앉아가기 좋은 시간 | insights |
 | 실시간 지도 | 노선 선택(전부/노선별) | 카카오맵: 노선 선·정류장 점(🎓 보라) + 버스 마커(색 = 예상 등급), 60초 자동 갱신(탭이 보일 때만) | live/status, live/routes, live/buses |
 | 실시간 지도 | 운행 중인 버스 목록 | 노선·방향·차량번호·현재 정류장 부근·예상 등급·앉아갈 확률, 누르면 지도 이동 | live/buses |

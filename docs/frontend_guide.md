@@ -74,7 +74,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 | 요일·기간 비교 표 | `GET /api/routes/{no}/compare` |
 | 시간 선택 목록 (배차 없는 시간 제외) | `GET /api/routes/{no}/service_hours` |
 | 정류장 검색 | `GET /api/stops/search?q=` |
-| 통학 경로 (정류장 → 학교 또는 정류장 → 정류장 구간) | `GET /api/trip` |
+| 경로 선택 (정류장 → 학교 또는 정류장 → 정류장 구간) | `GET /api/trip` |
 | 요약·랭킹 | `GET /api/insights` |
 | **실시간 지도** (버스 위치·도착 + 예상 혼잡) | `GET /api/live/status`, `/api/live/routes/{no}`, `/api/live/buses`, `/api/live/arrivals` (4.13) |
 
@@ -209,7 +209,7 @@ const data = await get(`/api/routes/34/hourly?${q({ direction: "상행", period:
 }
 ```
 
-### 4.10 `GET /api/trip?from_sttn=4388781[&to=campus][&date=YYYY-MM-DD&hour=8][&period&day_type&tzon]` — 통학 경로 · 구간 지정
+### 4.10 `GET /api/trip?from_sttn=4388781[&to=campus][&date=YYYY-MM-DD&hour=8][&period&day_type&tzon]` — 경로 선택 (캠퍼스 · 구간 지정)
 출발 정류장에서 **미래캠퍼스**(기본, 가장 먼저 닿는 캠퍼스 정류장)나 지정 정류장(`to=정류장ID`)까지 탈 수 있는 노선 비교.
 - **구간 지정**: `from_sttn`·`to` 모두 쉼표로 여러 ID를 줄 수 있다. 같은 이름의 길 건너편 정류장 ID를 모두 보내면
   같은 노선·방향에서 출발이 도착보다 앞서는 조합만 남아 **방향이 자동으로 정해진다**.
