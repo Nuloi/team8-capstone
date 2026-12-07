@@ -257,15 +257,31 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
         return {"stop": head, "hours": rows}
 
     # ---- 통학 경로 ---------------------------------------------------------
-    @app.get("/api/trip", tags=["통학"], summary="출발 정류장 → 미래캠퍼스(또는 정류장): 탈 수 있는 노선 비교")
-    def trip(from_sttn: str = Query(..., description="출발 정류장 ID (/api/stops/search로 찾기)"),
-             to: str = Query("campus", description="'campus'(미래캠퍼스 정류장 중 가장 먼저 닿는 곳) 또는 도착 정류장 ID"),
+    @app.get("/api/trip", tags=["통학"], summary="출발 정류장 → 미래캠퍼스 또는 도착 정류장: 탈 수 있는 노선과 좋은 탑승 시간")
+    def trip(from_sttn: str = Query(..., description="출발 정류장 ID. 쉼표로 여러 개 가능(같은 이름의 길 건너편 정류장 포함)"),
+             to: str = Query("campus", description="'campus'(미래캠퍼스 정류장 중 가장 먼저 닿는 곳) 또는 도착 정류장 ID "
+                                                  "(쉼표로 여러 개 가능)"),
              period: Period = "학기", day_type: DayType = "평일",
-             tzon: str | None = Query(None, pattern=r"^\d{2}$", description="생략하면 전 시간대")):
+             tzon: str | None = Query(None, pattern=r"^\d{2}$", description="생략하면 전 시간대"),
+             on: date | None = Query(None, alias="date", description="YYYY-MM-DD. 주면 학사일정으로 기간·요일을 정함 "
+                                                                    "(period·day_type 무시)"),
+             hour: int | None = Query(None, ge=0, le=23, description="탈 시간. 주면 그 시간~ahead시간 뒤 안에서만 추천"),
+             ahead: int = Query(3, ge=0, le=6, description="추천 범위: 탈 시간 뒤로 몇 시간까지")):
         """앉아갈 확률은 **타는 정류장** 기준(탈 때 자리가 있으면 내릴 때까지 앉아 감).
-        탑승 중 혼잡은 탑승 구간(타는 곳 ~ 내리기 전) 정류장 중 가장 높은 등급."""
-        boards = query("SELECT base_no, direction, stop_order, sttn_label FROM route_stops WHERE sttn_id=?",
-                       (from_sttn,))
+        탑승 중 혼잡은 탑승 구간(타는 곳 ~ 내리기 전) 정류장 중 가장 높은 등급.
+        출발·도착에 ID를 여러 개 주면 같은 노선·방향에서 출발이 도착보다 앞서는 조합만 쓴다(방향은 자동으로 정해짐).
+        '하차전용' 정류장은 출발에서, '승차전용' 정류장은 도착에서 뺀다."""
+        cal = None
+        if on is not None:
+            cal = calendar_day(on)
+            period, day_type = cal["period"], cal["day_type"]
+        from_ids = [s for s in from_sttn.split(",") if s]
+        to_ids = [] if to == "campus" else [s for s in to.split(",") if s]
+        if not from_ids or (to != "campus" and not to_ids):
+            raise HTTPException(422, {"message": "출발·도착 정류장을 지정하세요."})
+        boards = query("SELECT sttn_id, base_no, direction, stop_order, sttn_label FROM route_stops "
+                       f"WHERE sttn_id IN ({','.join('?' * len(from_ids))}) AND sttn_nm NOT LIKE '%하차전용%'",
+                       tuple(from_ids))
         if not boards:
             raise HTTPException(404, {"message": "미래캠퍼스 노선이 지나지 않는 정류장입니다."})
         options = []
@@ -276,7 +292,9 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
                              (b["base_no"], b["direction"], b["stop_order"]))
             else:
                 dest = query("SELECT stop_order, sttn_id, sttn_label FROM route_stops WHERE base_no=? AND direction=? "
-                             "AND sttn_id=? AND stop_order>?", (b["base_no"], b["direction"], to, b["stop_order"]))
+                             f"AND sttn_id IN ({','.join('?' * len(to_ids))}) AND stop_order>? "
+                             "AND sttn_nm NOT LIKE '%승차전용%' "
+                             "ORDER BY stop_order LIMIT 1", (b["base_no"], b["direction"], *to_ids, b["stop_order"]))
             if not dest:
                 continue
             d = dest[0]
@@ -295,7 +313,7 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
                 by_hour.setdefault(r["tzon"], []).append(r)
             hours = []
             for t, cells in sorted(by_hour.items()):
-                board = next((c for c in cells if c["sttn_id"] == from_sttn), None)
+                board = next((c for c in cells if c["sttn_id"] == b["sttn_id"]), None)
                 worst = max(cells, key=lambda c: (GRADE_RANK.get(c["grade"], 0), c["busy_pax"] or 0))
                 hours.append({"tzon": t,
                               "seat_prob": board["seat_prob"] if board else None,
@@ -307,7 +325,15 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
                             "from": b["sttn_label"], "to": d["sttn_label"],
                             "n_stops": d["stop_order"] - b["stop_order"], "hours": hours})
         if not options:
-            raise HTTPException(404, {"message": "이 정류장에서 목적지로 가는 미래캠퍼스 노선이 없습니다."})
+            where = "목적지" if to == "campus" else "도착 정류장"
+            raise HTTPException(404, {"message": f"이 정류장에서 {where}(으)로 한 번에 가는 미래캠퍼스 노선이 없습니다."})
+        # 같은 노선·방향이 여러 출발 ID에서 잡히면(순환 노선 등) 정류장 수가 가장 적은 것만 남긴다
+        uniq: dict[tuple, dict] = {}
+        for o in options:
+            k = (o["base_no"], o["direction"])
+            if k not in uniq or o["n_stops"] < uniq[k]["n_stops"]:
+                uniq[k] = o
+        options = list(uniq.values())
 
         # 시간대별 추천: 앉아갈 확률 높은 순 → 탑승 중 혼잡 낮은 순 → 정류장 수 적은 순
         best: dict[str, dict] = {}
@@ -321,8 +347,41 @@ def create_app(db_file: Path, live: TagoClient | None = None, kakao_js_key: str 
         for v in best.values():
             v.pop("_score")
         options.sort(key=lambda o: o["n_stops"])
-        return {"conditions": {"from_sttn": from_sttn, "to": to, "period": period, "day_type": day_type, "tzon": tzon},
-                "options": options, "best_by_hour": dict(sorted(best.items()))}
+        conditions = {"from_sttn": from_sttn, "to": to, "period": period, "day_type": day_type, "tzon": tzon}
+        if cal:
+            conditions.update(date=cal["date"], weekday=cal["weekday"], holiday_name=cal["holiday_name"] or None)
+        result = {"conditions": conditions, "options": options, "best_by_hour": dict(sorted(best.items())),
+                  "service_hours": sorted({h["tzon"] for o in options for h in o["hours"]})}
+        if hour is None:
+            return result
+
+        # 탈 시간 ~ ahead시간 뒤(23시까지) 안에서만 추천. 시간마다 가장 좋은 노선 1개, 그중 가장 좋은 시간 = best_in_window.
+        # 순서: 관측 3일 이상 → 앉아갈 확률 → 가는 동안 등급 → 가는 동안 최대 인원 → 정류장 수
+        def rank(o, h):
+            return (not h["reliable"], -h["seat_prob"], GRADE_RANK.get(h["ride_grade"], 9),
+                    h["crowded_busy_pax"] or 0, o["n_stops"])
+        window = []
+        for t in (f"{x:02d}" for x in range(hour, min(hour + ahead, 23) + 1)):
+            cands = [(rank(o, h), o, h) for o in options for h in o["hours"]
+                     if h["tzon"] == t and h["seat_prob"] is not None]
+            if not cands:
+                window.append({"tzon": t, "base_no": None, "message": "운행 기록 없음"})
+                continue
+            key, o, h = min(cands, key=lambda c: c[0])
+            window.append({"tzon": t, "base_no": o["base_no"], "direction": o["direction"],
+                           "seat_prob": h["seat_prob"], "ride_grade": h["ride_grade"],
+                           "ride_grade_name": h["ride_grade_name"], "reliable": h["reliable"],
+                           "n_routes": len(cands), "_key": key})
+        served = [w for w in window if w["base_no"]]
+        top = min(served, key=lambda w: (w["_key"], w["tzon"])) if served else None
+        for w in served:
+            w.pop("_key")
+        result.update(hour=hour, window=window,
+                      best_in_window=None if top is None else {k: top[k] for k in
+                                                               ("tzon", "base_no", "direction", "seat_prob",
+                                                                "ride_grade_name")},
+                      message=None if top else f"{hour}시부터 {ahead}시간 안에 이 구간을 운행한 기록이 없습니다.")
+        return result
 
     # ---- 추천 -----------------------------------------------------------
     @app.get("/api/recommend", tags=["추천"], summary="붐비는 시간 → 덜 붐비는 시간 추천 (±3시간)")
