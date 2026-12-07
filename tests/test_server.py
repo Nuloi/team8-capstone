@@ -174,6 +174,9 @@ def test_trip_window(env):
     assert [w["tzon"] for w in r["window"]] == ["07", "08", "09", "10"]
     assert r["window"][3] == {"tzon": "10", "base_no": None, "message": "운행 기록 없음"}
     assert r["best_in_window"]["tzon"] in {"07", "09"}             # 8시(좌석 초과)는 추천 안 함
+    w = {x["tzon"]: x for x in r["window"]}
+    if (w["07"]["seat_prob"], w["07"]["ride_grade"]) == (w["09"]["seat_prob"], w["09"]["ride_grade"]):
+        assert r["best_in_window"]["tzon"] == "07"                  # 같으면 고른 시간에 가까운 쪽
     late = c.get("/api/trip", params={"from_sttn": "A1", "to": "B", "date": "2025-03-04", "hour": 22}).json()
     assert [w["tzon"] for w in late["window"]] == ["22", "23"] and late["best_in_window"] is None
     assert c.get("/api/trip", params={"from_sttn": "A1", "to": "B", "date": "2030-01-01", "hour": 7}).status_code == 404
