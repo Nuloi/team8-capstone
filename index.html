@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>미래캠퍼스 버스 혼잡도</title>
+<!--
+  디자인 프로토타입 (8조 캡스톤). 실제 API(/api/...)를 호출한다.
+  프론트 팀원이 화면 구성·데이터 흐름을 참고하도록 만든 것이며, 최종 화면은 프론트에서 구현한다.
+  다른 주소의 API를 쓰려면 ?api=http://서버주소:8000 을 붙인다.
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --accent: #1d4ed8;
+    --t1: #2f9e66; --t2: #e8a317; --t3: #d64545; --r1: #3b82f6; --r2: #9ca3af; --r3: #7c3aed;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background: var(--bg); color: var(--text); }
+  header { background: #0f2a5c; color: #fff; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .8; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px; max-width: 1180px; margin: 12px auto 0; }
+  nav button { white-space: nowrap; }
+  main > * { min-width: 0; }
+  .card { min-width: 0; overflow-x: auto; }
+  nav button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 8px 16px; cursor: pointer; font: inherit; }
+  nav button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .tab { display: none; gap: 16px; } .tab.on { display: grid; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .controls label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  select, button, input { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; cursor: pointer; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .row2.wide-left { grid-template-columns: 2fr 1fr; }
+  @media (max-width: 760px) { .row2, .row2.wide-left { grid-template-columns: 1fr; } }
+  .status { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 13px; }
+  .big { font-size: 30px; font-weight: 800; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .seat { font-size: 13px; } .seat b { font-size: 18px; }
+  .bar { height: 8px; background: #eef0f3; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar > i { display: block; height: 100%; background: var(--t1); }
+  .chips span { display: inline-block; margin: 0 6px 6px 0; padding: 4px 10px; border-radius: 999px; font-size: 13px; color: #fff; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: center; }
+  .heat-wrap { overflow-x: auto; max-height: 520px; }
+  .heat td { padding: 0; width: 34px; height: 22px; border: 1px solid #fff; }
+  .heat td.name { width: auto; text-align: left; padding: 0 8px; white-space: nowrap; background: #fff; position: sticky; left: 0; }
+  .heat td.sel, .heat th.sel { outline: 2px solid #111; outline-offset: -2px; }
+  .faded { opacity: .35; }
+  .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+  .strip > div { border: 1px solid var(--line); border-radius: 10px; padding: 10px; text-align: center; }
+  .strip > div.best { border: 2px solid var(--r1); }
+  ul.plain { margin: 0; padding-left: 18px; line-height: 1.8; }
+  .list button { display: block; width: 100%; text-align: left; margin-bottom: 6px; cursor: pointer; white-space: normal; line-height: 1.5; }
+  .notice { font-size: 12px; color: var(--muted); }
+  /* 실시간 지도 */
+  #map { height: 460px; border-radius: 10px; border: 1px solid var(--line); background: #eef1f5; display: grid; place-items: center; }
+  .bus-pin { padding: 3px 8px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 12px; border: 2px solid #fff;
+             box-shadow: 0 1px 4px rgba(0,0,0,.35); white-space: nowrap; cursor: pointer; background: #6b7280; }
+  .stop-dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); cursor: pointer; }
+  .stop-dot.campus { width: 14px; height: 14px; border-color: var(--r3); }
+  .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d64545; margin-right: 6px; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .live-list { max-height: 460px; overflow: auto; }
+  .live-list .item { border-bottom: 1px solid var(--line); padding: 8px 2px; cursor: pointer; }
+  .live-list .item:hover { background: #f3f4f6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚌 미래캠퍼스 버스 혼잡도</h1>
+  <p id="period">데이터 불러오는 중…</p>
+</header>
+<nav>
+  <button data-tab="route" class="on">노선별 보기</button>
+  <button data-tab="trip">통학 경로</button>
+  <button data-tab="insight">한눈에 요약</button>
+  <button data-tab="live"><span class="live-dot"></span>실시간 지도</button>
+</nav>
+
+<main>
+  <!-- ================= 노선별 보기 ================= -->
+  <div class="tab on" id="tab-route">
+    <section class="card">
+      <div class="controls">
+        <label>노선 <select id="route"></select></label>
+        <label>방향 <span class="seg" id="direction"></span></label>
+        <label>기간 <select id="period-sel"></select></label>
+        <label>요일 <select id="daytype"></select></label>
+        <button class="primary" id="now-btn">지금 기준으로 보기</button>
+      </div>
+      <div class="controls" style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--line)">
+        <label>날짜 <input type="date" id="at-date" min="2025-01-01" max="2026-12-31"></label>
+        <label>시간 <select id="at-hour"></select></label>
+        <button class="primary" id="at-btn">선택한 시간 기준으로 보기</button>
+        <span class="muted" style="font-size:12px; align-self:center">날짜의 학기·요일(공휴일 포함)을 자동으로 판단해 그 시간부터 3시간 뒤까지 앉아갈 확률을 보여줍니다. 시간 목록에는 이 노선·방향에 배차가 있는 시간만 나옵니다.</span>
+      </div>
+    </section>
+
+    <section class="card" id="now-card" style="display:none">
+      <h2 id="now-title">지금부터 3시간</h2>
+      <div class="strip" id="now-strip"></div>
+      <p class="muted" id="now-basis" style="margin:8px 0 0"></p>
+    </section>
+
+    <section class="row2">
+      <div class="card">
+        <h2 id="status-title">선택한 시간</h2>
+        <div class="status" id="status"></div>
+      </div>
+      <div class="card">
+        <h2>덜 붐비는 시간 추천</h2>
+        <div id="recommend" class="muted">그래프에서 시간을 누르세요.</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>시간대별 혼잡 (버스 전체 · 붐비는 날 인원)</h2>
+      <canvas id="chart" height="110"></canvas>
+      <div class="chips" id="windows" style="margin-top:12px"></div>
+      <div class="legend" id="legend" style="margin-top:8px"></div>
+    </section>
+
+    <section class="card">
+      <h2>정류장 구간별 혼잡 <span class="muted">(정류장 순서 × 시간대 · 🎓 = 미래캠퍼스 · 흐린 칸 = 관측 부족)</span></h2>
+      <div class="heat-wrap"><table class="heat" id="heat"></table></div>
+    </section>
+
+    <section class="card">
+      <h2 id="compare-title">같은 시간대, 기간·요일별 비교</h2>
+      <table id="compare"></table>
+    </section>
+  </div>
+
+  <!-- ================= 통학 경로 ================= -->
+  <div class="tab" id="tab-trip">
+    <section class="card">
+      <h2>어디서 어디까지 가세요?</h2>
+      <div class="controls">
+        <label>출발 정류장 <input id="stop-q" placeholder="예: 원주역, 단구동" size="20"></label>
+        <button class="primary" id="stop-btn">검색</button>
+        <label>도착 <span class="seg" id="dest-mode"><button data-v="campus" class="on">미래캠퍼스</button><button data-v="stop">정류장 지정</button></span></label>
+        <label id="dest-q-wrap" style="display:none">도착 정류장 <input id="dest-q" placeholder="예: 원주시청, 터미널" size="20"></label>
+        <button class="primary" id="dest-btn" style="display:none">검색</button>
+        <label>날짜 <input type="date" id="trip-date" min="2025-01-01" max="2026-12-31"></label>
+        <label>탈 시간 <select id="trip-hour"><option value="">구간을 먼저 고르세요</option></select></label>
+      </div>
+      <p class="muted" id="trip-pick" style="margin:10px 0 0">출발: - &nbsp;→&nbsp; 도착: 미래캠퍼스</p>
+      <div class="list" id="stop-list" style="margin-top:12px"></div>
+      <div class="list" id="dest-list" style="margin-top:12px"></div>
+    </section>
+    <section class="card" id="trip-card" style="display:none">
+      <h2 id="trip-title"></h2>
+      <div id="trip-best-wrap">
+        <p class="muted" id="trip-basis" style="margin:0 0 8px"></p>
+        <div class="strip" id="trip-best" style="margin-bottom:8px"></div>
+        <p id="trip-reco" style="margin:0 0 14px"></p>
+      </div>
+      <p class="muted">앉아갈 확률 = 타는 정류장에 자리가 있었던 날의 비율 (탈 때 앉으면 내릴 때까지 앉아 감)</p>
+      <table id="trip-table"></table>
+    </section>
+  </div>
+
+  <!-- ================= 한눈에 요약 ================= -->
+  <div class="tab" id="tab-insight">
+    <section class="card">
+      <div class="controls">
+        <label>기간 <select id="ins-period"></select></label>
+        <label>요일 <select id="ins-daytype"></select></label>
+      </div>
+    </section>
+    <section class="card"><h2>💡 요약</h2><ul class="plain" id="ins-sentences"></ul></section>
+    <section class="row2">
+      <div class="card"><h2>가장 붐비는 버스 TOP 5</h2><table id="ins-bus"></table></div>
+      <div class="card"><h2>가장 붐비는 정류장 TOP 5</h2><table id="ins-stop"></table></div>
+    </section>
+    <section class="card"><h2>아침(7~9시) 가장 앉아가기 좋은 시간</h2><table id="ins-morning"></table></section>
+  </div>
+
+  <!-- ================= 실시간 지도 ================= -->
+  <div class="tab" id="tab-live">
+    <section class="card">
+      <div class="controls">
+        <label>노선 <select id="live-route"></select></label>
+        <button class="primary" id="live-refresh">지금 새로고침</button>
+        <span class="muted" id="live-updated">60초마다 자동 갱신</span>
+      </div>
+      <p class="muted" id="live-msg" style="margin:8px 0 0"></p>
+    </section>
+    <section class="row2 wide-left">
+      <div class="card"><div id="map">지도 불러오는 중…</div></div>
+      <div class="card">
+        <h2 id="live-list-title">운행 중인 버스</h2>
+        <div class="live-list" id="live-buses"></div>
+      </div>
+    </section>
+    <section class="card" id="arr-card" style="display:none">
+      <h2 id="arr-title">도착 예정</h2>
+      <table id="arr-table"></table>
+    </section>
+    <p class="notice" id="live-notice"></p>
+  </div>
+
+  <p class="notice" id="notice"></p>
+</main>
+
+<script>
+const API = new URLSearchParams(location.search).get("api") || "";
+const state = { route: null, direction: "상행", period: "학기", day_type: "평일", tzon: null, meta: null, hours: [] };
+const $ = (id) => document.getElementById(id);
+let chart;
+
+async function get(path) {
+  const r = await fetch(API + path);
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.detail?.message || JSON.stringify(body.detail));
+  return body;
+}
+const q = (o) => new URLSearchParams(o).toString();
+const gradeVar = (code) => ({ T1: "--t1", T2: "--t2", T3: "--t3" }[code]);
+const relVar = (code) => ({ R1: "--r1", R2: "--r2", R3: "--r3" }[code]);
+const cssv = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#ccc";
+const gradeColor = (c) => gradeVar(c) ? `var(${gradeVar(c)})` : "#ccc";
+const relColor = (c) => relVar(c) ? `var(${relVar(c)})` : "#ccc";
+const hourLabel = (t) => `${Number(t)}시`;
+const pct = (p) => p == null ? "-" : `${Math.round(p * 100)}%`;
+const seatBar = (p) => `<div class="bar"><i style="width:${Math.round((p ?? 0) * 100)}%"></i></div>`;
+const gradeBadge = (code, name) => `<span class="badge" style="background:${gradeColor(code)}">${name}</span>`;
+
+function options(sel, values, current) {
+  sel.innerHTML = values.map((v) => `<option ${v === current ? "selected" : ""}>${v}</option>`).join("");
+}
+
+// ---------------- 공통 초기화 ----------------
+async function init() {
+  const meta = state.meta = await get("/api/meta");
+  $("period").textContent = `${meta.data_period.from.slice(0, 4)}년 데이터 (${meta.data_period.days}일) 기반 패턴 · ` +
+    `좌석 ${meta.seat_basis.seats}석 기준` + (meta.provisional ? " (임시)" : "");
+  $("notice").textContent = "※ " + meta.notice;
+  $("legend").innerHTML =
+    meta.grades.map((g) => `<span><i style="background:${g.color}"></i>${g.name} · ${g.desc}</span>`).join("") +
+    " <span class='muted'>· 막대 = 붐비는 날 인원, 막대 위 글자 = 그날 중 붐빔·한산, 점선 = 좌석 수·혼잡 기준</span>";
+
+  const { routes } = await get("/api/routes");
+  $("route").innerHTML = routes.map((r) => `<option value="${r.base_no}">${r.base_no}번</option>`).join("");
+  state.route = routes[0].base_no;
+  $("direction").innerHTML = meta.directions.map((d) => `<button data-v="${d}">${d}</button>`).join("");
+  for (const [p, d] of [["period-sel", "daytype"], ["ins-period", "ins-daytype"]]) {
+    options($(p), meta.periods, "학기"); options($(d), meta.day_types, "평일");
+  }
+
+  document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+    document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + b.dataset.tab));
+    if (b.dataset.tab === "insight") loadInsights();
+    if (b.dataset.tab === "live") openLive().catch((e) => { $("live-msg").textContent = e.message; });
+  });
+  $("route").onchange = (e) => { state.route = e.target.value; refresh(); };
+  $("direction").onclick = (e) => { if (e.target.dataset.v) { state.direction = e.target.dataset.v; refresh(); } };
+  $("period-sel").onchange = (e) => { state.period = e.target.value; refresh(); };
+  $("daytype").onchange = (e) => { state.day_type = e.target.value; refresh(); };
+  $("now-btn").onclick = () => showNow();
+  // 시간 지정: 기본값은 오늘(한국 시간)·다음 정시 (배차 없는 시간이면 그다음 운행 시간)
+  const kst = new Date(Date.now() + 9 * 3600e3);
+  $("at-date").value = kst.toISOString().slice(0, 10);
+  state.atHour = Math.min(kst.getUTCHours() + 1, 23);
+  $("at-hour").onchange = (e) => { state.atHour = Number(e.target.value); };
+  $("at-btn").onclick = () => {
+    if (!$("at-date").value) { alert("날짜를 선택하세요."); return; }
+    if ($("at-hour").value === "") { alert("이 노선·방향은 운행 기록이 있는 시간이 없습니다."); return; }
+    showNow({ date: $("at-date").value, hour: $("at-hour").value });
+  };
+  $("stop-btn").onclick = searchStops;
+  $("stop-q").onkeydown = (e) => { if (e.key === "Enter") searchStops(); };
+  $("dest-btn").onclick = searchDest;
+  $("dest-q").onkeydown = (e) => { if (e.key === "Enter") searchDest(); };
+  $("dest-mode").onclick = (e) => { if (e.target.dataset.v) setDestMode(e.target.dataset.v); };
+  $("trip-date").value = $("at-date").value;
+  $("trip-date").onchange = () => loadTrip();
+  $("trip-hour").onchange = () => loadTrip();
+  $("ins-period").onchange = loadInsights; $("ins-daytype").onchange = loadInsights;
+  await refresh();
+}
+
+// ---------------- 노선별 보기 ----------------
+const cond = () => ({ direction: state.direction, period: state.period, day_type: state.day_type });
+
+// 시간 선택 목록: 이 노선·방향에 배차가 있는 시간만. 고른 시간이 없으면 그다음(없으면 마지막) 운행 시간으로.
+async function loadServiceHours() {
+  const key = `${state.route}|${state.direction}`;
+  if (state.hoursKey === key) return;
+  const { hours } = await get(`/api/routes/${state.route}/service_hours?${q({ direction: state.direction })}`);
+  state.hoursKey = key;
+  const hs = hours.map(Number);
+  $("at-hour").innerHTML = hs.map((h) => `<option value="${h}">${String(h).padStart(2, "0")}:00 (${h}시)</option>`).join("");
+  if (hs.length) {
+    const pick = hs.includes(state.atHour) ? state.atHour : (hs.find((h) => h > state.atHour) ?? hs[hs.length - 1]);
+    $("at-hour").value = String(pick);
+  }
+}
+
+async function refresh() {
+  [...$("direction").children].forEach((b) => b.classList.toggle("on", b.dataset.v === state.direction));
+  loadServiceHours().catch((e) => console.warn("운행 시간 목록을 불러오지 못했습니다", e));
+  const [hourly, windows, stops] = await Promise.all([
+    get(`/api/routes/${state.route}/hourly?${q(cond())}`),
+    get(`/api/routes/${state.route}/windows?${q(cond())}`),
+    get(`/api/routes/${state.route}/stops?${q(cond())}`),
+  ]);
+  drawChart(hourly.hours);
+  drawWindows(windows);
+  drawHeat(stops.stops, hourly.hours.map((h) => h.tzon));
+  if (!state.tzon || !hourly.hours.some((h) => h.tzon === state.tzon)) {
+    const busy = hourly.hours.find((h) => h.rel_grade === "R3");
+    state.tzon = (busy || hourly.hours[0])?.tzon;
+  }
+  if (state.tzon) selectHour(state.tzon);
+}
+
+function drawChart(hours) {
+  state.hours = hours;
+  const seats = state.meta.seat_basis.seats;
+  const lines = {   // 좌석 수·혼잡 기준 점선
+    id: "seatLines",
+    afterDatasetsDraw(c) {
+      const { ctx, chartArea: a, scales: { y } } = c;
+      [[seats, "좌석 " + seats + "명"], [seats * 2, "혼잡 " + seats * 2 + "명"]].forEach(([v, label]) => {
+        if (v > y.max) return;
+        const py = y.getPixelForValue(v);
+        ctx.save(); ctx.setLineDash([6, 4]); ctx.strokeStyle = "#6b7280"; ctx.beginPath();
+        ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
+        ctx.fillStyle = "#6b7280"; ctx.font = "11px sans-serif"; ctx.fillText(label, a.right - 70, py - 4); ctx.restore();
+      });
+      c.getDatasetMeta(0).data.forEach((bar, i) => {   // 막대 위: 그날 중 붐빔·한산
+        const h = hours[i];
+        if (!h.rel_grade_name) return;
+        ctx.save(); ctx.fillStyle = cssv(relVar(h.rel_grade)); ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center";
+        ctx.fillText(h.rel_grade_name, bar.x, bar.y - 4); ctx.restore();
+      });
+    },
+  };
+  if (chart) chart.destroy();
+  chart = new Chart($("chart"), {
+    type: "bar",
+    data: {
+      labels: hours.map((h) => hourLabel(h.tzon)),
+      datasets: [{ data: hours.map((h) => h.busy_pax),
+                   backgroundColor: hours.map((h) => cssv(gradeVar(h.grade)) + (h.reliable ? "" : "55")), borderRadius: 4 }],
+    },
+    plugins: [lines],
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (c) => {
+          const h = hours[c.dataIndex];
+          return [`${h.grade_name} (그날 중 ${h.rel_grade_name || "-"})`, `붐비는 날 약 ${h.busy_pax}명 · 평소 약 ${h.est_pax}명`,
+                  `앉아갈 확률 ${pct(h.seat_prob)}`, `가장 붐비는 곳: ${h.peak_sttn_label || "-"}`, h.reliable ? "" : "관측 부족 — 참고용"];
+        } } },
+      },
+      scales: { y: { title: { display: true, text: "붐비는 날 인원 (명, 추정)" }, suggestedMax: seats * 2 + 5 } },
+      onClick: (_, els) => { if (els.length) selectHour(hours[els[0].index].tzon); },
+    },
+  });
+}
+
+function drawWindows({ busy, quiet }) {
+  const span = (w) => w.start_tzon === w.end_tzon ? hourLabel(w.start_tzon) : `${hourLabel(w.start_tzon)}~${hourLabel(w.end_tzon)}`;
+  $("windows").innerHTML =
+    busy.map((w) => `<span style="background:var(--r3)">붐빔 ${span(w)}</span>`).join("") +
+    quiet.map((w) => `<span style="background:var(--r1)">한산 ${span(w)}</span>`).join("") ||
+    "<span class='muted' style='color:var(--muted)'>구간 정보 없음</span>";
+}
+
+function drawHeat(stops, hours) {
+  const head = `<tr><th></th>${hours.map((t) => `<th data-t="${t}">${Number(t)}</th>`).join("")}</tr>`;
+  const rows = stops.map((s) => `<tr><td class="name">${s.stop_order}. ${s.is_campus ? "🎓 " : ""}${s.sttn_label}</td>` +
+    hours.map((t) => {
+      const c = s.hours[t];
+      if (!c) return `<td data-t="${t}"></td>`;
+      return `<td data-t="${t}" class="${c.reliable ? "" : "faded"}" style="background:${gradeColor(c.grade)}"
+                 title="${s.sttn_label} ${hourLabel(t)}: ${c.grade_name} · 붐비는 날 ${c.busy_pax}명 · 앉아갈 확률 ${pct(c.seat_prob)}"></td>`;
+    }).join("") + "</tr>").join("");
+  $("heat").innerHTML = head + rows;
+}
+
+async function selectHour(tzon) {
+  state.tzon = tzon;
+  document.querySelectorAll("#heat [data-t]").forEach((el) => el.classList.toggle("sel", el.dataset.t === tzon));
+  const h = state.hours.find((x) => x.tzon === tzon);
+  $("status-title").textContent = `${state.route}번 ${state.direction} · ${state.period} ${state.day_type} · ${hourLabel(tzon)}`;
+  $("status").innerHTML = h ? `
+      <div class="big" style="color:${gradeColor(h.grade)}">${h.grade_name}</div>
+      <div style="flex:1; min-width:200px">
+        <span class="badge" style="background:${relColor(h.rel_grade)}">그날 중 ${h.rel_grade_name || "-"}</span>
+        <div class="seat" style="margin-top:8px">앉아갈 확률 <b>${pct(h.seat_prob)}</b>${seatBar(h.seat_prob)}</div>
+        <div class="muted" style="margin-top:6px">붐비는 날 약 ${h.busy_pax}명 · 평소 약 ${h.est_pax}명 · 가장 붐비는 곳 ${h.peak_sttn_label || "-"}</div>
+        ${h.reliable ? "" : "<div class='muted'>관측 부족 — 참고용</div>"}
+      </div>` : "<span class='muted'>운행 기록 없음</span>";
+
+  const [rec, cmp] = await Promise.all([
+    get(`/api/recommend?${q({ base_no: state.route, ...cond(), tzon })}`),
+    get(`/api/routes/${state.route}/compare?${q({ direction: state.direction, tzon })}`),
+  ]);
+  const r = rec.recommendation;
+  $("recommend").innerHTML = r
+    ? `<div class="big" style="color:var(--r1)">${hourLabel(r.rec_tzon)}</div>
+       <div>${rec.message}</div>
+       <div class="muted">${Math.abs(r.shift_hours)}시간 ${r.shift_hours < 0 ? "일찍" : "늦게"} · ${r.rec_grade_name}</div>`
+    : `<div class="muted">${rec.message}</div>`;
+
+  $("compare-title").textContent = `${hourLabel(tzon)} 기준, 기간·요일별 비교 (${state.route}번 ${state.direction})`;
+  const days = state.meta.day_types;
+  const cell = (p, d) => {
+    const x = cmp.rows.find((y) => y.period === p && y.day_type === d);
+    return x ? `<td class="${x.reliable ? "" : "faded"}">${gradeBadge(x.grade, x.grade_name)}<div class="muted">앉아갈 ${pct(x.seat_prob)}</div></td>` : "<td>-</td>";
+  };
+  $("compare").innerHTML = `<tr><th></th>${days.map((d) => `<th>${d}</th>`).join("")}</tr>` +
+    state.meta.periods.map((p) => `<tr><th>${p}</th>${days.map((d) => cell(p, d)).join("")}</tr>`).join("");
+}
+
+// at = { date: "YYYY-MM-DD", hour } 이면 지정한 시간 기준, 없으면 지금 기준
+async function showNow(at) {
+  try {
+    const now = await get(`/api/now?${q({ base_no: state.route, direction: state.direction, ...(at || {}) })}`);
+    const here = at ? "선택" : "지금";
+    state.period = now.period; state.day_type = now.day_type;
+    $("period-sel").value = now.period; $("daytype").value = now.day_type;
+    state.tzon = String(now.hour).padStart(2, "0");
+    await refresh();
+    $("status-title").textContent = `${here} (${now.date} ${now.weekday} ${now.hour}시${now.holiday_name ? " · " + now.holiday_name : ""})`;
+    if (!now.current) $("status").innerHTML = `<span class="muted">${now.message}</span>`;
+    const nowTzon = String(now.hour).padStart(2, "0");
+    // 고른 시간에 운행 기록이 없어도 그 칸을 빼지 않고 "운행 기록 없음"으로 보여준다
+    const cells = [now.current || { tzon: nowTzon, grade: null, message: "운행 기록 없음" }, ...now.next_hours];
+    $("now-card").style.display = "";
+    $("now-title").textContent = `${state.route}번 ${state.direction} · ` +
+      (at ? `${now.date} ${now.weekday} ${now.hour}시` + (now.next_hours.length ? "부터" : "") : "지금부터") +
+      (now.next_hours.length ? ` ${now.next_hours.length}시간` : (at ? "" : " (이후 시간대 없음)")) + ` (${now.period} ${now.day_type}${now.holiday_name ? " · " + now.holiday_name : ""})`;
+    $("now-strip").innerHTML = cells.map((c) => c.grade ? `
+      <div class="${now.best_in_window && now.best_in_window.tzon === c.tzon ? "best" : ""}">
+        <div><b>${hourLabel(c.tzon)}</b>${c.tzon === nowTzon ? ` (${here})` : ""}</div>
+        <div style="margin:6px 0">${gradeBadge(c.grade, c.grade_name)}</div>
+        <div class="seat">앉아갈 ${pct(c.seat_prob)}</div>${seatBar(c.seat_prob)}
+      </div>` : `<div><b>${hourLabel(c.tzon)}</b>${c.tzon === nowTzon ? ` (${here})` : ""}<div class="muted" style="margin-top:6px">${c.message}</div></div>`).join("");
+    $("now-basis").textContent = (now.best_in_window ? `파란 테두리 = 이 중 가장 앉아가기 좋은 시간. ` : "") + now.basis;
+  } catch (e) { alert(e.message); }
+}
+
+// ---------------- 통학 경로 ----------------
+// 출발·도착은 정류장 "이름" 단위로 고른다. 같은 이름의 길 건너편 정류장 ID를 모두 보내면 서버가 방향을 정한다.
+const trip = { from: null, to: { ids: "campus", name: "미래캠퍼스" } };
+
+function groupStops(stops) {
+  const by = new Map();
+  for (const s of stops) {
+    // "원주역(시내방면.승차전용)"·"원주역(흥업방면.승차전용)"처럼 괄호만 다른 정류장은 한 곳으로 묶는다
+    const name = (s.sttn_nm || s.sttn_label).replace(/\s*\(.*\)\s*$/, "") || s.sttn_nm;
+    const g = by.get(name) || { name, ids: [], campus: false, routes: [] };
+    g.ids.push(s.sttn_id); g.campus = g.campus || s.is_campus;
+    for (const r of s.routes) {
+      const k = `${r.base_no}번 ${r.direction}`;
+      if (!g.routes.includes(k)) g.routes.push(k);
+    }
+    by.set(name, g);
+  }
+  return [...by.values()];
+}
+
+async function stopChoices(inputId, listId, onPick) {
+  const key = $(inputId).value.trim();
+  if (!key) return;
+  try {
+    const res = await get(`/api/stops/search?${q({ q: key, now: false })}`);
+    const groups = groupStops(res.stops);
+    $(listId).innerHTML = groups.map((g, i) => `
+      <button data-i="${i}"><b>${g.campus ? "🎓 " : ""}${g.name}</b>
+        <span class="muted"> · ${g.routes.join(" / ")}</span></button>`).join("");
+    $(listId).querySelectorAll("button").forEach((b) => b.onclick = () => {
+      $(listId).innerHTML = "";
+      onPick(groups[Number(b.dataset.i)]);
+    });
+  } catch (e) { $(listId).innerHTML = `<p class="muted">${e.message}</p>`; }
+}
+
+function showPick() {
+  $("trip-pick").innerHTML = `출발: <b>${trip.from ? trip.from.name : "-"}</b> &nbsp;→&nbsp; 도착: <b>${trip.to ? trip.to.name : "-"}</b>`;
+}
+
+function setDestMode(mode) {
+  $("dest-mode").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === mode));
+  const stop = mode === "stop";
+  $("dest-q-wrap").style.display = $("dest-btn").style.display = stop ? "" : "none";
+  $("dest-list").innerHTML = "";
+  trip.to = stop ? null : { ids: "campus", name: "미래캠퍼스" };
+  showPick();
+  if (stop) { $("trip-card").style.display = "none"; $("dest-q").focus(); } else loadTrip();
+}
+
+const searchStops = () => stopChoices("stop-q", "stop-list", (g) => { trip.from = { ids: g.ids.join(","), name: g.name }; showPick(); loadTrip(); });
+const searchDest = () => stopChoices("dest-q", "dest-list", (g) => { trip.to = { ids: g.ids.join(","), name: g.name }; showPick(); loadTrip(); });
+
+// 탈 시간 목록 = 이 구간에 그 날짜 조건으로 운행 기록이 있는 시간만. 처음엔 지금 시각(없으면 그 뒤 첫 운행 시간)
+function fillTripHours(hours) {
+  const sel = $("trip-hour"), keep = sel.value;
+  const nowH = String(new Date(Date.now() + 9 * 3600e3).getUTCHours()).padStart(2, "0");
+  sel.innerHTML = hours.map((h) => `<option value="${Number(h)}">${hourLabel(h)}</option>`).join("");
+  const pick = [keep, String(Number(hours.find((h) => h >= nowH) ?? hours[0]))].find((v) => v !== "" && hours.some((h) => Number(h) === Number(v)));
+  sel.value = pick ?? "";
+}
+
+async function loadTrip() {
+  if (!trip.from || !trip.to) return;
+  if (!$("trip-date").value) { alert("날짜를 선택하세요."); return; }
+  $("trip-card").style.display = "";
+  const base = { from_sttn: trip.from.ids, to: trip.to.ids, date: $("trip-date").value };
+  try {
+    // 1) 그 날짜 조건의 운행 시간 → 시간 목록, 2) 고른 시간 ~ 3시간 뒤 추천
+    const all = await get(`/api/trip?${q(base)}`);
+    fillTripHours(all.service_hours);
+    const t = $("trip-hour").value === "" ? all : await get(`/api/trip?${q({ ...base, hour: $("trip-hour").value })}`);
+    const c = t.conditions;
+    $("trip-title").textContent = `${trip.from.name} → ${trip.to.name}`;
+    $("trip-basis").textContent = `${c.date} (${c.weekday}) · ${c.period} · ${c.day_type}` +
+      (c.holiday_name ? ` (${c.holiday_name})` : "") + ` — 2025년 같은 조건 패턴, ${hourLabel(String(t.hour ?? 0))}부터 3시간 뒤까지`;
+    const win = t.window || [];
+    const bestT = t.best_in_window && t.best_in_window.tzon;
+    $("trip-best-wrap").style.display = win.length ? "" : "none";
+    $("trip-best").innerHTML = win.map((w, i) => w.base_no ? `<div class="${w.tzon === bestT ? "best" : ""} ${w.reliable ? "" : "faded"}">
+      <div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div>
+      <div style="margin:4px 0"><b>${w.base_no}번</b> ${w.direction}</div>
+      <div class="seat">앉아갈 <b>${pct(w.seat_prob)}</b></div>${seatBar(w.seat_prob)}
+      <div style="margin-top:6px">${gradeBadge(w.ride_grade, "가는 동안 " + w.ride_grade_name)}</div></div>` :
+      `<div><div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div><div style="margin-top:10px" class="muted">운행 기록 없음</div></div>`).join("");
+    const b = t.best_in_window;
+    $("trip-reco").innerHTML = b ? `추천: <b>${hourLabel(b.tzon)} ${b.base_no}번 ${b.direction}</b> — 앉아갈 확률 ${pct(b.seat_prob)}, 가는 동안 ${b.ride_grade_name}`
+                                 : (t.message || "");
+    const winHours = new Set(win.map((w) => w.tzon));
+    const hours = Object.keys(t.best_by_hour).sort().filter((h) => !winHours.size || winHours.has(h));
+    const head = `<tr><th>시간</th>${t.options.map((o) => `<th>${o.base_no}번<div class="muted">${o.to}까지 ${o.n_stops}정류장</div></th>`).join("")}<th>시간별 추천</th></tr>`;
+    const rows = hours.map((h) => {
+      const best = t.best_by_hour[h];
+      return `<tr><th>${h === bestT ? "⭐ " : ""}${hourLabel(h)}</th>` + t.options.map((o) => {
+        const x = o.hours.find((y) => y.tzon === h);
+        if (!x) return "<td>-</td>";
+        const isBest = best.base_no === o.base_no && best.direction === o.direction;
+        return `<td style="${isBest ? "background:#eef4ff" : ""}" class="${x.reliable ? "" : "faded"}">앉아갈 <b>${pct(x.seat_prob)}</b>
+          <div>${gradeBadge(x.ride_grade, "타고 가는 동안 " + x.ride_grade_name)}</div></td>`;
+      }).join("") + `<td><b>${best.base_no}번</b></td></tr>`;
+    }).join("");
+    $("trip-table").innerHTML = hours.length ? head + rows : "";
+  } catch (e) {
+    $("trip-title").textContent = e.message; $("trip-table").innerHTML = ""; $("trip-best-wrap").style.display = "none";
+  }
+}
+
+// ---------------- 한눈에 요약 ----------------
+async function loadInsights() {
+  const ins = await get(`/api/insights?${q({ period: $("ins-period").value, day_type: $("ins-daytype").value })}`);
+  $("ins-sentences").innerHTML = ins.sentences.map((s) => `<li>${s}</li>`).join("") || "<li>데이터 없음</li>";
+  $("ins-bus").innerHTML = "<tr><th>노선</th><th>시간</th><th>등급</th><th>붐비는 날</th><th>앉아갈</th></tr>" +
+    ins.busiest_buses.map((b) => `<tr><td>${b.base_no}번 ${b.direction}</td><td>${hourLabel(b.tzon)}</td>
+      <td>${b.grade_name}</td><td>${b.busy_pax}명</td><td>${pct(b.seat_prob)}</td></tr>`).join("");
+  $("ins-stop").innerHTML = "<tr><th>정류장</th><th>시간</th><th>등급</th><th>붐비는 날</th></tr>" +
+    ins.busiest_stops.map((s) => `<tr><td>${s.base_no}번 ${s.sttn_label}</td><td>${hourLabel(s.tzon)}</td>
+      <td>${s.grade_name}</td><td>${s.busy_pax}명</td></tr>`).join("");
+  $("ins-morning").innerHTML = "<tr><th>노선</th><th>가장 좋은 시간</th><th>앉아갈 확률</th><th>등급</th></tr>" +
+    ins.best_morning.map((m) => `<tr><td>${m.base_no}번 ${m.direction}</td><td>${hourLabel(m.tzon)}</td>
+      <td>${pct(m.seat_prob)}</td><td>${m.grade_name}</td></tr>`).join("");
+}
+
+// ---------------- 실시간 지도 ----------------
+// 위치·도착 = TAGO 실시간 (서버가 60초 캐시) / 혼잡 = 2025 같은 조건 패턴 (예상)
+const live = { status: null, map: null, buses: [], lines: [], stops: [], timer: null, route: "", lineCache: {}, inited: false, busy: null };
+const ROUTE_COLORS = ["#1d4ed8", "#0f766e", "#b45309", "#be185d", "#4d7c0f", "#7c3aed"];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const liveOn = () => $("tab-live").classList.contains("on");
+
+function loadKakao(key) {
+  return new Promise((ok, fail) => {
+    if (window.kakao?.maps) return kakao.maps.load(ok);
+    const s = document.createElement("script");
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&autoload=false`;
+    s.onload = () => window.kakao?.maps ? kakao.maps.load(ok) : fail(new Error("카카오맵 키 또는 도메인 등록을 확인하세요."));
+    s.onerror = () => fail(new Error("카카오맵을 불러오지 못했습니다 (키·도메인 등록 확인)."));
+    document.head.appendChild(s);
+  });
+}
+
+async function openLive() {
+  if (!live.inited) {
+    live.inited = true;
+    const { routes } = await get("/api/routes");
+    $("live-route").innerHTML = `<option value="">캠퍼스 노선 전부</option>` +
+      routes.map((r) => `<option value="${r.base_no}">${r.base_no}번</option>`).join("");
+    $("live-route").onchange = async (e) => { live.route = e.target.value; await drawRoute(); await loadBuses(); };
+    $("live-refresh").onclick = loadBuses;
+    live.status = await get("/api/live/status");
+    $("live-notice").textContent = "※ " + live.status.notice;
+    if (!live.status.enabled) {
+      $("live-msg").textContent = "서버에 실시간 키가 없어 실시간 정보를 표시할 수 없습니다.";
+      $("map").textContent = "실시간 꺼짐";
+      return;
+    }
+    if (live.status.kakao_js_key) {
+      try {
+        await loadKakao(live.status.kakao_js_key);
+        $("map").textContent = ""; $("map").style.display = "block";
+        live.map = new kakao.maps.Map($("map"), { center: new kakao.maps.LatLng(37.33, 127.93), level: 8 });
+        live.map.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
+      } catch (e) { $("map").textContent = e.message; }
+    } else {
+      $("map").textContent = "지도 키(KAKAO_JS_KEY)가 없어 목록만 보여 줍니다.";
+    }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && liveOn()) loadBuses(); });
+  }
+  if (!live.status?.enabled) return;
+  if (live.map) live.map.relayout();   // 숨겨진 탭에서 만든 지도 크기 맞추기
+  await drawRoute();
+  await loadBuses();
+  clearInterval(live.timer);
+  // 보고 있을 때만 갱신 (다른 탭·창이 가려지면 호출 안 함 → 하루 호출 한도 절약)
+  live.timer = setInterval(() => { if (liveOn() && !document.hidden) loadBuses(); }, (live.status.cache_sec || 60) * 1000);
+}
+
+async function drawRoute() {
+  live.lines.forEach((l) => l.setMap(null)); live.stops.forEach((s) => s.setMap(null));
+  live.lines = []; live.stops = [];
+  if (!live.route) { $("live-msg").textContent = "노선을 고르면 노선도와 정류장이 나옵니다. 정류장을 누르면 도착 예정 버스를 보여 줍니다."; return; }
+  $("live-msg").textContent = "노선도 불러오는 중… (처음 한 번은 1분 가까이 걸릴 수 있어요)";
+  try {
+    const r = live.lineCache[live.route] ||= await get(`/api/live/routes/${encodeURIComponent(live.route)}`);
+    $("live-msg").textContent = "정류장(점)을 누르면 도착 예정 버스와 예상 혼잡을 보여 줍니다. 🎓 보라 점 = 미래캠퍼스";
+    if (!live.map) return;
+    const bounds = new kakao.maps.LatLngBounds();
+    const seen = new Set();
+    r.variants.forEach((v, i) => {
+      const path = v.nodes.filter((n) => n.lat && n.lng).map((n) => new kakao.maps.LatLng(n.lat, n.lng));
+      path.forEach((p) => bounds.extend(p));
+      const line = new kakao.maps.Polyline({ path, strokeWeight: 4, strokeColor: ROUTE_COLORS[i % ROUTE_COLORS.length], strokeOpacity: 0.6 });
+      line.setMap(live.map); live.lines.push(line);
+      for (const n of v.nodes) {
+        if (!n.lat || seen.has(n.node_id)) continue;
+        seen.add(n.node_id);
+        const el = document.createElement("div");
+        el.className = "stop-dot" + (n.is_campus ? " campus" : "");
+        el.title = n.name;
+        el.onclick = () => loadArrivals(n.node_id, n.name);
+        const o = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(n.lat, n.lng), content: el, yAnchor: 0.5, zIndex: 1 });
+        o.setMap(live.map); live.stops.push(o);
+      }
+    });
+    if (!bounds.isEmpty()) live.map.setBounds(bounds);
+  } catch (e) { $("live-msg").textContent = e.message; }
+}
+
+async function loadBuses() {
+  // 같은 노선을 받는 중이면 또 부르지 않는다. 노선을 바꾸면 새로 부르고, 늦게 온 이전 응답은 버린다.
+  const route = live.route;
+  if (live.busy === route) return;
+  live.busy = route;
+  $("live-updated").textContent = "갱신 중… (처음엔 1~2분 걸릴 수 있어요)";
+  try {
+    const r = await get("/api/live/buses" + (route ? "?" + q({ base_no: route }) : ""));
+    if (route !== live.route) return;
+    live.buses.forEach((o) => o.setMap(null)); live.buses = [];
+    const at = r.fetched_at ? new Date(r.fetched_at).toLocaleTimeString("ko-KR") : "-";
+    $("live-updated").textContent = `위치 기준 ${at} · 60초마다 자동 갱신`;
+    if (r.errors.length) $("live-msg").textContent = "일부 노선을 받지 못했어요 (TAGO 서버 지연): " +
+      [...new Set(r.errors.map((e) => (e.route_no || e.base_no) + "번"))].join(", ");
+    const buses = r.buses.sort((a, b) => a.route_no.localeCompare(b.route_no, "ko", { numeric: true }));
+    $("live-list-title").textContent = `운행 중인 버스 ${buses.length}대`;
+    $("live-buses").innerHTML = buses.map((b, i) => {
+      const e = b.expected;
+      return `<div class="item" data-i="${i}"><b>${esc(b.route_no)}번</b> ${esc(b.direction ?? "")}
+        <span class="muted">${esc(b.vehicle_no)}</span>
+        <div class="muted">${esc(b.node_name)} 부근</div>
+        <div>${e ? gradeBadge(e.grade, "예상 " + e.grade_name) + ` <span class="muted">앉아갈 확률 ${pct(e.seat_prob)}</span>`
+                 : "<span class='muted'>예상 혼잡 정보 없음</span>"}</div></div>`;
+    }).join("") || "<p class='muted'>지금 운행 중인 버스가 없습니다.</p>";
+    $("live-buses").querySelectorAll(".item").forEach((el) => el.onclick = () => {
+      const b = buses[el.dataset.i];
+      if (live.map && b.lat) live.map.panTo(new kakao.maps.LatLng(b.lat, b.lng));
+    });
+    if (live.map) for (const b of buses) {
+      if (!b.lat) continue;
+      const el = document.createElement("div");
+      el.className = "bus-pin";
+      el.style.background = b.expected ? gradeColor(b.expected.grade) : "#6b7280";
+      el.textContent = "🚌 " + b.route_no;
+      el.title = `${b.route_no}번 ${b.direction ?? ""} ${b.vehicle_no} · ${b.node_name} 부근` +
+        (b.expected ? ` · 예상 ${b.expected.grade_name}, 앉아갈 확률 ${pct(b.expected.seat_prob)}` : "");
+      if (b.node_id) el.onclick = () => loadArrivals(b.node_id, b.node_name);
+      const o = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(b.lat, b.lng), content: el, yAnchor: 1.2, zIndex: 3 });
+      o.setMap(live.map); live.buses.push(o);
+    }
+  } catch (e) {
+    if (route !== live.route) return;
+    $("live-updated").textContent = "갱신 실패";
+    $("live-msg").textContent = e.message;
+  } finally { if (live.busy === route) live.busy = null; }
+}
+
+async function loadArrivals(nodeId, name) {
+  $("arr-card").style.display = "";
+  $("arr-title").textContent = `${name} 도착 예정 (불러오는 중…)`;
+  try {
+    const r = await get(`/api/live/arrivals?${q({ node_id: nodeId })}`);
+    $("arr-title").textContent = `${r.node_name || name} 도착 예정`;
+    $("arr-table").innerHTML = "<tr><th>노선</th><th>도착</th><th>남은 정류장</th><th>차량</th><th>도착 시간대 예상 혼잡</th><th>앉아갈 확률</th></tr>" +
+      (r.arrivals.map((a) => `<tr><td><b>${esc(a.route_no)}번</b>${a.campus_route ? " 🎓" : ""}</td>
+        <td>${a.minutes <= 1 ? "곧 도착" : a.minutes + "분 후"}</td><td>${a.stops_away ?? "-"}</td><td>${esc(a.vehicle_type || "-")}</td>
+        <td>${a.expected ? gradeBadge(a.expected.grade, a.expected.grade_name) : "-"}</td>
+        <td>${a.expected ? pct(a.expected.seat_prob) : "-"}</td></tr>`).join("") ||
+       "<tr><td colspan='6'>도착 예정 버스가 없습니다.</td></tr>");
+    $("arr-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) { $("arr-title").textContent = `${name}: ${e.message}`; $("arr-table").innerHTML = ""; }
+}
+
+init().catch((e) => { $("period").textContent = "API 연결 실패: " + e.message; });
+</script>
+</body>
+</html>
