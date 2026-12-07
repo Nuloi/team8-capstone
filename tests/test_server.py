@@ -157,6 +157,28 @@ def test_trip(env):
     assert c.get("/api/trip?from_sttn=ZZZ").status_code == 404
 
 
+def test_trip_segment(env):
+    """구간 지정: 같은 이름(정류장A)의 양쪽 ID를 모두 줘도 B보다 앞선 A1(상행)만 출발로 쓰인다."""
+    c = env[2]
+    r = c.get("/api/trip", params={"from_sttn": "A1,A2", "to": "B"}).json()
+    assert [(o["base_no"], o["direction"], o["n_stops"]) for o in r["options"]] == [("34", "상행", 1)]
+    assert r["service_hours"] == ["07", "08", "09", "12", "13"] and "window" not in r
+    assert c.get("/api/trip", params={"from_sttn": "A1", "to": ""}).status_code == 422
+
+
+def test_trip_window(env):
+    """날짜 + 탈 시간: 학사일정으로 기간·요일을 정하고, 그 시간~3시간 뒤 안에서만 추천한다."""
+    c = env[2]
+    r = c.get("/api/trip", params={"from_sttn": "A1,A2", "to": "B", "date": "2025-03-04", "hour": 7}).json()
+    assert (r["conditions"]["period"], r["conditions"]["day_type"]) == ("학기", "평일")
+    assert [w["tzon"] for w in r["window"]] == ["07", "08", "09", "10"]
+    assert r["window"][3] == {"tzon": "10", "base_no": None, "message": "운행 기록 없음"}
+    assert r["best_in_window"]["tzon"] in {"07", "09"}             # 8시(좌석 초과)는 추천 안 함
+    late = c.get("/api/trip", params={"from_sttn": "A1", "to": "B", "date": "2025-03-04", "hour": 22}).json()
+    assert [w["tzon"] for w in late["window"]] == ["22", "23"] and late["best_in_window"] is None
+    assert c.get("/api/trip", params={"from_sttn": "A1", "to": "B", "date": "2030-01-01", "hour": 7}).status_code == 404
+
+
 def test_insights(env):
     r = env[2].get("/api/insights?period=학기&day_type=평일").json()
     top = r["busiest_buses"][0]
