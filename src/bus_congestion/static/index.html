@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>미래캠퍼스 버스 혼잡도 테스트 페이지</title>
+<title>미래캠퍼스 버스 혼잡도</title>
 <!--
   디자인 프로토타입 (8조 캡스톤). 실제 API(/api/...)를 호출한다.
   프론트 팀원이 화면 구성·데이터 흐름을 참고하도록 만든 것이며, 최종 화면은 프론트에서 구현한다.
@@ -84,7 +84,7 @@
 </head>
 <body>
 <header>
-  <h1>🚌 미래캠퍼스 버스 혼잡도 테스트 페이지</h1>
+  <h1>🚌 미래캠퍼스 버스 혼잡도</h1>
   <p id="period">데이터 불러오는 중…</p>
 </header>
 <nav>
@@ -169,7 +169,8 @@
       <h2 id="trip-title"></h2>
       <div id="trip-best-wrap">
         <p class="muted" id="trip-basis" style="margin:0 0 8px"></p>
-        <p id="trip-reco" style="margin:0 0 14px"></p>
+        <div class="strip" id="trip-cards" style="grid-template-columns:repeat(auto-fill,minmax(200px,260px));margin-bottom:8px"></div>
+        <p class="muted" id="trip-reco" style="margin:0 0 14px"></p>
       </div>
       <details id="trip-more">
         <summary>전체 시간, 노선 보기</summary>
@@ -543,13 +544,28 @@ async function loadTrip() {
     const selT = t.hour == null ? null : String(t.hour).padStart(2, "0");
     const b = t.best_in_window, bestT = b && b.tzon, altT = t.alt_in_window && t.alt_in_window.tzon;
     $("trip-best-wrap").style.display = "";
-    $("trip-reco").innerHTML = b
-      ? `추천 (${hourLabel(selT)} 앞뒤 3시간 중, 같은 조건이면 뒤 시간 먼저): <b>⭐ ${hourLabel(b.tzon)} ${b.base_no}번 ${b.direction}</b>` +
-        ` — 앉아갈 확률 ${pct(b.seat_prob)}, 가는 동안 ${b.ride_grade_name}` +
-        (t.alt_in_window ? `<br><span class="muted">☆ 후순위 (${t.alt_in_window.tzon === selT ? "고른 시간" : t.alt_in_window.tzon > selT ? "고른 시간 이후" : "고른 시간 이전"}):</span> ` +
-          `<b>${hourLabel(t.alt_in_window.tzon)} ${t.alt_in_window.base_no}번 ${t.alt_in_window.direction}</b>` +
-          ` — 앉아갈 확률 ${pct(t.alt_in_window.seat_prob)}, 가는 동안 ${t.alt_in_window.ride_grade_name}` : "")
-      : (t.message || "");
+    // 추천·후순위·고른 시간을 노선별 보기의 시간 카드처럼 박스로 (시간 순서대로)
+    const win = Object.fromEntries((t.window || []).map((w) => [w.tzon, w]));
+    const cards = [];
+    if (b) cards.push({ t: bestT, label: "⭐ 추천", best: true });
+    if (altT) cards.push({ t: altT, label: "☆ 후순위" });
+    if (b && selT !== bestT && selT !== altT) cards.push({ t: selT, label: "고른 시간" });
+    cards.sort((x, y) => x.t.localeCompare(y.t));
+    $("trip-cards").innerHTML = cards.map((c) => {
+      const w = win[c.t] || { tzon: c.t };
+      const when = c.t === selT ? "(선택)" : c.t > selT ? `(${Number(c.t) - Number(selT)}시간 뒤)` : `(${Number(selT) - Number(c.t)}시간 앞)`;
+      return w.base_no ? `<div class="${c.best ? "best" : ""} ${w.reliable ? "" : "faded"}">
+        <div class="muted"><b>${c.label}</b></div>
+        <div class="big" style="font-size:22px;margin-top:2px">${hourLabel(c.t)} <span class="muted" style="font-size:12px;font-weight:400">${when}</span></div>
+        <div style="margin:4px 0"><b>${w.base_no}번</b> ${w.direction}</div>
+        <div class="seat">앉아갈 <b>${pct(w.seat_prob)}</b></div>${seatBar(w.seat_prob)}
+        <div style="margin-top:6px">${gradeBadge(w.ride_grade, "가는 동안 " + w.ride_grade_name)}</div></div>`
+        : `<div><div class="muted"><b>${c.label}</b></div><div class="big" style="font-size:22px">${hourLabel(c.t)} <span class="muted" style="font-size:12px;font-weight:400">${when}</span></div>
+           <div class="muted" style="margin-top:10px">운행 기록 없음</div></div>`;
+    }).join("");
+    $("trip-cards").style.display = cards.length ? "" : "none";
+    $("trip-reco").textContent = b ? `${hourLabel(selT)} 앞뒤 3시간 중에서 추천 · 같은 조건이면 고른 시간에 가까운 시간, 거리가 같으면 뒤 시간 먼저`
+                                   : (t.message || "");
     const hours = Object.keys(t.best_by_hour).sort();
     const head = `<tr><th>시간</th>${t.options.map((o) => `<th>${o.base_no}번<div class="muted">${o.to}까지 ${o.n_stops}정류장</div></th>`).join("")}<th>시간별 추천</th></tr>`;
     const rows = hours.map((h) => {
