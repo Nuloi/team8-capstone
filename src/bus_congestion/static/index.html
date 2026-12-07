@@ -145,17 +145,27 @@
   <!-- ================= 통학 경로 ================= -->
   <div class="tab" id="tab-trip">
     <section class="card">
-      <h2>어디서 타세요? → 미래캠퍼스</h2>
+      <h2>어디서 어디까지 가세요?</h2>
       <div class="controls">
-        <label>정류장 검색 <input id="stop-q" placeholder="예: 원주역, 단구동" size="20"></label>
+        <label>출발 정류장 <input id="stop-q" placeholder="예: 원주역, 단구동" size="20"></label>
         <button class="primary" id="stop-btn">검색</button>
-        <label>기간 <select id="trip-period"></select></label>
-        <label>요일 <select id="trip-daytype"></select></label>
+        <label>도착 <span class="seg" id="dest-mode"><button data-v="campus" class="on">미래캠퍼스</button><button data-v="stop">정류장 지정</button></span></label>
+        <label id="dest-q-wrap" style="display:none">도착 정류장 <input id="dest-q" placeholder="예: 원주시청, 터미널" size="20"></label>
+        <button class="primary" id="dest-btn" style="display:none">검색</button>
+        <label>날짜 <input type="date" id="trip-date" min="2025-01-01" max="2026-12-31"></label>
+        <label>탈 시간 <select id="trip-hour"><option value="">구간을 먼저 고르세요</option></select></label>
       </div>
+      <p class="muted" id="trip-pick" style="margin:10px 0 0">출발: - &nbsp;→&nbsp; 도착: 미래캠퍼스</p>
       <div class="list" id="stop-list" style="margin-top:12px"></div>
+      <div class="list" id="dest-list" style="margin-top:12px"></div>
     </section>
     <section class="card" id="trip-card" style="display:none">
       <h2 id="trip-title"></h2>
+      <div id="trip-best-wrap">
+        <p class="muted" id="trip-basis" style="margin:0 0 8px"></p>
+        <div class="strip" id="trip-best" style="margin-bottom:8px"></div>
+        <p id="trip-reco" style="margin:0 0 14px"></p>
+      </div>
       <p class="muted">앉아갈 확률 = 타는 정류장에 자리가 있었던 날의 비율 (탈 때 앉으면 내릴 때까지 앉아 감)</p>
       <table id="trip-table"></table>
     </section>
@@ -245,7 +255,7 @@ async function init() {
   $("route").innerHTML = routes.map((r) => `<option value="${r.base_no}">${r.base_no}번</option>`).join("");
   state.route = routes[0].base_no;
   $("direction").innerHTML = meta.directions.map((d) => `<button data-v="${d}">${d}</button>`).join("");
-  for (const [p, d] of [["period-sel", "daytype"], ["trip-period", "trip-daytype"], ["ins-period", "ins-daytype"]]) {
+  for (const [p, d] of [["period-sel", "daytype"], ["ins-period", "ins-daytype"]]) {
     options($(p), meta.periods, "학기"); options($(d), meta.day_types, "평일");
   }
 
@@ -272,6 +282,12 @@ async function init() {
   };
   $("stop-btn").onclick = searchStops;
   $("stop-q").onkeydown = (e) => { if (e.key === "Enter") searchStops(); };
+  $("dest-btn").onclick = searchDest;
+  $("dest-q").onkeydown = (e) => { if (e.key === "Enter") searchDest(); };
+  $("dest-mode").onclick = (e) => { if (e.target.dataset.v) setDestMode(e.target.dataset.v); };
+  $("trip-date").value = $("at-date").value;
+  $("trip-date").onchange = () => loadTrip();
+  $("trip-hour").onchange = () => loadTrip();
   $("ins-period").onchange = loadInsights; $("ins-daytype").onchange = loadInsights;
   await refresh();
 }
@@ -441,31 +457,99 @@ async function showNow(at) {
 }
 
 // ---------------- 통학 경로 ----------------
-async function searchStops() {
-  const key = $("stop-q").value.trim();
-  if (!key) return;
-  try {
-    const res = await get(`/api/stops/search?${q({ q: key })}`);
-    $("stop-list").innerHTML = res.stops.map((s) => `
-      <button data-id="${s.sttn_id}" data-label="${s.sttn_label}">
-        <b>${s.is_campus ? "🎓 " : ""}${s.sttn_label}</b>
-        <span class="muted"> · ${s.routes.map((r) => `${r.base_no}번 ${r.direction}` +
-          (r.now ? ` 지금 ${r.now.grade_name}(앉아갈 ${pct(r.now.seat_prob)})` : "")).join(" / ")}</span>
-      </button>`).join("");
-    $("stop-list").querySelectorAll("button").forEach((b) => b.onclick = () => loadTrip(b.dataset.id, b.dataset.label));
-  } catch (e) { $("stop-list").innerHTML = `<p class="muted">${e.message}</p>`; }
+// 출발·도착은 정류장 "이름" 단위로 고른다. 같은 이름의 길 건너편 정류장 ID를 모두 보내면 서버가 방향을 정한다.
+const trip = { from: null, to: { ids: "campus", name: "미래캠퍼스" } };
+
+function groupStops(stops) {
+  const by = new Map();
+  for (const s of stops) {
+    // "원주역(시내방면.승차전용)"·"원주역(흥업방면.승차전용)"처럼 괄호만 다른 정류장은 한 곳으로 묶는다
+    const name = (s.sttn_nm || s.sttn_label).replace(/\s*\(.*\)\s*$/, "") || s.sttn_nm;
+    const g = by.get(name) || { name, ids: [], campus: false, routes: [] };
+    g.ids.push(s.sttn_id); g.campus = g.campus || s.is_campus;
+    for (const r of s.routes) {
+      const k = `${r.base_no}번 ${r.direction}`;
+      if (!g.routes.includes(k)) g.routes.push(k);
+    }
+    by.set(name, g);
+  }
+  return [...by.values()];
 }
 
-async function loadTrip(id, label) {
-  $("trip-card").style.display = "";
+async function stopChoices(inputId, listId, onPick) {
+  const key = $(inputId).value.trim();
+  if (!key) return;
   try {
-    const t = await get(`/api/trip?${q({ from_sttn: id, period: $("trip-period").value, day_type: $("trip-daytype").value })}`);
-    $("trip-title").textContent = `${label} → 미래캠퍼스 (${t.conditions.period} ${t.conditions.day_type})`;
-    const hours = Object.keys(t.best_by_hour).sort();   // JS는 "10" 같은 숫자형 키를 "06"보다 앞에 두므로 정렬
-    const head = `<tr><th>시간</th>${t.options.map((o) => `<th>${o.base_no}번<div class="muted">${o.to}까지 ${o.n_stops}정류장</div></th>`).join("")}<th>추천</th></tr>`;
+    const res = await get(`/api/stops/search?${q({ q: key, now: false })}`);
+    const groups = groupStops(res.stops);
+    $(listId).innerHTML = groups.map((g, i) => `
+      <button data-i="${i}"><b>${g.campus ? "🎓 " : ""}${g.name}</b>
+        <span class="muted"> · ${g.routes.join(" / ")}</span></button>`).join("");
+    $(listId).querySelectorAll("button").forEach((b) => b.onclick = () => {
+      $(listId).innerHTML = "";
+      onPick(groups[Number(b.dataset.i)]);
+    });
+  } catch (e) { $(listId).innerHTML = `<p class="muted">${e.message}</p>`; }
+}
+
+function showPick() {
+  $("trip-pick").innerHTML = `출발: <b>${trip.from ? trip.from.name : "-"}</b> &nbsp;→&nbsp; 도착: <b>${trip.to ? trip.to.name : "-"}</b>`;
+}
+
+function setDestMode(mode) {
+  $("dest-mode").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === mode));
+  const stop = mode === "stop";
+  $("dest-q-wrap").style.display = $("dest-btn").style.display = stop ? "" : "none";
+  $("dest-list").innerHTML = "";
+  trip.to = stop ? null : { ids: "campus", name: "미래캠퍼스" };
+  showPick();
+  if (stop) { $("trip-card").style.display = "none"; $("dest-q").focus(); } else loadTrip();
+}
+
+const searchStops = () => stopChoices("stop-q", "stop-list", (g) => { trip.from = { ids: g.ids.join(","), name: g.name }; showPick(); loadTrip(); });
+const searchDest = () => stopChoices("dest-q", "dest-list", (g) => { trip.to = { ids: g.ids.join(","), name: g.name }; showPick(); loadTrip(); });
+
+// 탈 시간 목록 = 이 구간에 그 날짜 조건으로 운행 기록이 있는 시간만. 처음엔 지금 시각(없으면 그 뒤 첫 운행 시간)
+function fillTripHours(hours) {
+  const sel = $("trip-hour"), keep = sel.value;
+  const nowH = String(new Date(Date.now() + 9 * 3600e3).getUTCHours()).padStart(2, "0");
+  sel.innerHTML = hours.map((h) => `<option value="${Number(h)}">${hourLabel(h)}</option>`).join("");
+  const pick = [keep, String(Number(hours.find((h) => h >= nowH) ?? hours[0]))].find((v) => v !== "" && hours.some((h) => Number(h) === Number(v)));
+  sel.value = pick ?? "";
+}
+
+async function loadTrip() {
+  if (!trip.from || !trip.to) return;
+  if (!$("trip-date").value) { alert("날짜를 선택하세요."); return; }
+  $("trip-card").style.display = "";
+  const base = { from_sttn: trip.from.ids, to: trip.to.ids, date: $("trip-date").value };
+  try {
+    // 1) 그 날짜 조건의 운행 시간 → 시간 목록, 2) 고른 시간 ~ 3시간 뒤 추천
+    const all = await get(`/api/trip?${q(base)}`);
+    fillTripHours(all.service_hours);
+    const t = $("trip-hour").value === "" ? all : await get(`/api/trip?${q({ ...base, hour: $("trip-hour").value })}`);
+    const c = t.conditions;
+    $("trip-title").textContent = `${trip.from.name} → ${trip.to.name}`;
+    $("trip-basis").textContent = `${c.date} (${c.weekday}) · ${c.period} · ${c.day_type}` +
+      (c.holiday_name ? ` (${c.holiday_name})` : "") + ` — 2025년 같은 조건 패턴, ${hourLabel(String(t.hour ?? 0))}부터 3시간 뒤까지`;
+    const win = t.window || [];
+    const bestT = t.best_in_window && t.best_in_window.tzon;
+    $("trip-best-wrap").style.display = win.length ? "" : "none";
+    $("trip-best").innerHTML = win.map((w, i) => w.base_no ? `<div class="${w.tzon === bestT ? "best" : ""} ${w.reliable ? "" : "faded"}">
+      <div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div>
+      <div style="margin:4px 0"><b>${w.base_no}번</b> ${w.direction}</div>
+      <div class="seat">앉아갈 <b>${pct(w.seat_prob)}</b></div>${seatBar(w.seat_prob)}
+      <div style="margin-top:6px">${gradeBadge(w.ride_grade, "가는 동안 " + w.ride_grade_name)}</div></div>` :
+      `<div><div class="muted">${hourLabel(w.tzon)} ${i === 0 ? "(선택)" : ""}</div><div style="margin-top:10px" class="muted">운행 기록 없음</div></div>`).join("");
+    const b = t.best_in_window;
+    $("trip-reco").innerHTML = b ? `추천: <b>${hourLabel(b.tzon)} ${b.base_no}번 ${b.direction}</b> — 앉아갈 확률 ${pct(b.seat_prob)}, 가는 동안 ${b.ride_grade_name}`
+                                 : (t.message || "");
+    const winHours = new Set(win.map((w) => w.tzon));
+    const hours = Object.keys(t.best_by_hour).sort().filter((h) => !winHours.size || winHours.has(h));
+    const head = `<tr><th>시간</th>${t.options.map((o) => `<th>${o.base_no}번<div class="muted">${o.to}까지 ${o.n_stops}정류장</div></th>`).join("")}<th>시간별 추천</th></tr>`;
     const rows = hours.map((h) => {
       const best = t.best_by_hour[h];
-      return `<tr><th>${hourLabel(h)}</th>` + t.options.map((o) => {
+      return `<tr><th>${h === bestT ? "⭐ " : ""}${hourLabel(h)}</th>` + t.options.map((o) => {
         const x = o.hours.find((y) => y.tzon === h);
         if (!x) return "<td>-</td>";
         const isBest = best.base_no === o.base_no && best.direction === o.direction;
@@ -473,8 +557,10 @@ async function loadTrip(id, label) {
           <div>${gradeBadge(x.ride_grade, "타고 가는 동안 " + x.ride_grade_name)}</div></td>`;
       }).join("") + `<td><b>${best.base_no}번</b></td></tr>`;
     }).join("");
-    $("trip-table").innerHTML = head + rows;
-  } catch (e) { $("trip-title").textContent = e.message; $("trip-table").innerHTML = ""; }
+    $("trip-table").innerHTML = hours.length ? head + rows : "";
+  } catch (e) {
+    $("trip-title").textContent = e.message; $("trip-table").innerHTML = ""; $("trip-best-wrap").style.display = "none";
+  }
 }
 
 // ---------------- 한눈에 요약 ----------------
